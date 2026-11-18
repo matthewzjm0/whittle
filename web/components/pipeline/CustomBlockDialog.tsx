@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { LIMITS, validateCustomBlocks } from "@/lib/pipeline";
-import type { CustomBlockDefinition, StudioModel } from "@/lib/pipeline";
+import { CHECK_OPERATOR_LABELS, checkTargetLabel, LIMITS, validateCustomBlocks } from "@/lib/pipeline";
+import type { CheckOperator, CustomBlockDefinition, StudioModel } from "@/lib/pipeline";
 import { Field } from "./Field";
 import s from "./studio.module.css";
 
@@ -41,7 +41,7 @@ function httpAction(action: HttpAction, headers: Record<string, string>): HttpAc
 
 export function CustomBlockDialog({ existing, models, onSave, onClose, onDelete }: { existing?: CustomBlockDefinition; models: StudioModel[]; onSave: (block: CustomBlockDefinition) => void; onClose: () => void; onDelete: (id: string) => void }) {
   const [name, setName] = useState(existing?.name ?? "");
-  const [action, setAction] = useState<CustomBlockDefinition["action"]>(existing?.action ?? { kind: "model", modelId: models[0]?.id ?? "", prompt: "" });
+  const [action, setAction] = useState<CustomBlockDefinition["action"]>(existing?.action ?? { kind: "check", operator: "contains", value: "" });
   const [headersText, setHeadersText] = useState(existing?.action?.kind === "http" ? formatHeaders(existing.action.headers) : "");
   const [apiKey, setApiKey] = useState(existing?.apiKey ?? "");
   const [error, setError] = useState("");
@@ -50,6 +50,7 @@ export function CustomBlockDialog({ existing, models, onSave, onClose, onDelete 
 
   function changeKind(kind: CustomBlockDefinition["action"]["kind"]) {
     switch (kind) {
+      case "check": setAction({ kind, operator: "contains", value: "" }); break;
       case "model": setAction({ kind, modelId: models[0]?.id ?? "", prompt: "" }); break;
       case "template": setAction({ kind, template: "{{value}}" }); break;
       case "math": setAction({ kind, operation: "add", operand: 0 }); break;
@@ -94,11 +95,35 @@ export function CustomBlockDialog({ existing, models, onSave, onClose, onDelete 
   return <dialog ref={dialogRef} className={s.modelDialog} onCancel={(event) => { event.preventDefault(); onClose(); }} aria-labelledby="custom-block-dialog-title">
     <form onSubmit={submit}>
       <div className={s.dialogHeading}><div><span className={s.eyebrow}>REUSABLE WORKFLOW STEP</span><h2 id="custom-block-dialog-title">{existing ? "Edit custom block" : "Create a custom block"}</h2></div><button type="button" className={s.closeButton} onClick={onClose} aria-label="Close custom block settings">&times;</button></div>
-      <p className={s.dialogIntro}>Build a reusable step using a model, a text template, numeric math, an explicit HTTP API call, or accumulated model cost.</p>
-      <Field label="Block name"><input autoFocus required value={name} maxLength={100} placeholder="Research or Format response" onChange={(event) => setName(event.target.value)} /></Field>
+      <p className={s.dialogIntro}>Build a reusable step: a Check that tests output and can loop back on failure, an explicit HTTP API call, or accumulated model cost. Older Model step, Text template, and Number operation blocks keep working and stay editable.</p>
+      <Field label="Block name"><input autoFocus required value={name} maxLength={100} placeholder="Research or Quality gate" onChange={(event) => setName(event.target.value)} /></Field>
       <Field label="Action"><select value={action.kind} onChange={(event) => changeKind(event.target.value as CustomBlockDefinition["action"]["kind"])}>
-        <option value="model">Model step</option><option value="template">Text / template</option><option value="math">Number operation</option><option value="http">HTTP API</option><option value="cost">Cost so far</option>
+        <option value="check">Check</option><option value="http">HTTP API</option><option value="cost">Cost so far</option>
+        {(action.kind === "model" || action.kind === "template" || action.kind === "math")
+          && <option value={action.kind}>{action.kind === "model" ? "Model step" : action.kind === "template" ? "Text / template" : "Number operation"}</option>}
       </select></Field>
+      {action.kind === "check" && (() => {
+        const operator = action.operator;
+        const variableTarget = operator === "var-equal" || operator === "var-gt" || operator === "var-lt";
+        return <>
+          <Field label="Test" hint="Runs against the previous block's output. Wire the fail edge back to an earlier block so the run retreads it until the test passes or the retry budget is spent.">
+            <select value={operator} onChange={(event) => setAction({ ...action, operator: event.target.value as CheckOperator })}>
+              {Object.entries(CHECK_OPERATOR_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </Field>
+          {operator !== "non-empty" && <Field label={checkTargetLabel(operator)} hint={variableTarget
+            ? "Name of an existing variable; the comparison is variable against the incoming output."
+            : "Case-sensitive. Matching output takes pass; otherwise fail."}><input value={action.value ?? ""} maxLength={variableTarget ? 64 : LIMITS.checkTargetChars} placeholder={variableTarget ? "answer" : operator === "regex" ? "^OK" : "good"} onChange={(event) => setAction({ ...action, value: event.target.value })} /></Field>}
+          <Field label="Max retries on fail (optional)" hint="Fail-edge attempts for this block before the run stops with an error. Leave blank to use the workspace default from Settings.">
+            <input type="number" min={1} max={LIMITS.checkRetries} value={action.retries ?? ""} placeholder="Workspace default"
+              onChange={(event) => {
+                const text = event.target.value;
+                setAction({ ...action, retries: text === "" ? undefined : Math.max(1, Math.min(LIMITS.checkRetries, Number(text) || 1)) });
+              }} />
+          </Field>
+          <p className={s.dialogHint}>Operators that compare numbers or lengths treat a non-numeric comparison as a fail. Regex patterns are compiled once per run and must be valid.</p>
+        </>;
+      })()}
       {action.kind === "model" && <>
         <Field label="Model"><select required value={action.modelId} onChange={(event) => setAction({ ...action, modelId: event.target.value })}><option value="">Choose a model</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} ({model.model})</option>)}</select></Field>
         <Field label="Instructions" hint="Sent to this model as system instructions. Refer to {{input}}, {{value}}, or a named variable."><textarea required rows={7} maxLength={LIMITS.templateChars} value={action.prompt} placeholder="Research the question carefully. Separate verified details from assumptions and remaining uncertainty." onChange={(event) => setAction({ ...action, prompt: event.target.value })} /></Field>

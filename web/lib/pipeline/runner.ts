@@ -1,9 +1,11 @@
 import type {
-  Complete, CompletionResult, CustomAction, CustomBlockDefinition, CustomHttp, Message, PipelineEvent, PipelineGraph, PipelineNode, ReasoningEffort, StudioModel, TokenUsage,
+  AgentTools, Complete, CompletionResult, CustomAction, CustomBlockDefinition, CustomHttp, Message, PipelineEvent, PipelineGraph, PipelineNode, ReasoningEffort, StudioModel, TokenUsage,
 } from "./types";
-import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
+import { checkAbort, DEFAULT_AGENT_STEPS, DEFAULT_CHECK_RETRIES, LIMITS, PipelineError, safeError } from "./limits";
 import { assertContext, validateCompletion, validateRequest } from "./validation";
 import { resolveDelegatedModels } from "./delegation";
+import { runAgentLoop } from "./agent";
+import { evaluateCheck } from "./check";
 
 export function defaultGraph(): PipelineGraph {
   return {
@@ -197,16 +199,23 @@ export async function* runPipeline(options: {
   customBlocks?: CustomBlockDefinition[];
   input: string;
   maxOutputTokens: number;
+  /** Retries allowed per Check block's fail edge before the run errors; clamped by LIMITS.checkRetries. */
+  maxCheckRetries?: number;
   complete: Complete;
   customHttp?: CustomHttp;
+  agentTools?: AgentTools;
   signal?: AbortSignal;
 }): AsyncGenerator<PipelineEvent> {
-  const { graph, models, customBlocks = [], input, maxOutputTokens, complete, customHttp } = options;
+  const { graph, models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools } = options;
+  const checkRetries = Math.min(LIMITS.checkRetries, Math.max(1, Math.floor(options.maxCheckRetries ?? DEFAULT_CHECK_RETRIES)));
   const signal = options.signal ?? new AbortController().signal;
   let nodeId: string | undefined;
   try {
     checkAbort(signal);
-    validateRequest({ mode: "pipeline", graph, models, customBlocks, input, maxOutputTokens });
+    validateRequest({
+      mode: "pipeline", graph, models, customBlocks, input, maxOutputTokens,
+      ...(options.maxCheckRetries === undefined ? {} : { maxCheckRetries: options.maxCheckRetries }),
+    });
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
     const configured = new Map(models.map((model) => [model.id, model]));
     const configuredBlocks = new Map(customBlocks.map((block) => [block.id, block]));
@@ -223,6 +232,7 @@ export async function* runPipeline(options: {
     let costKnown = true;
     const startId = graph.nodes.find((node) => node.type === "start")!.id;
     const branches = [{ nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>() }];
+    const checkFailures = new Map<string, number>();
     const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = [];
     let terminalOutputChars = 0;
     let executions = 0;
@@ -268,7 +278,22 @@ export async function* runPipeline(options: {
       const definition = node.type === "custom" ? configuredBlocks.get(node.customBlockId!) : undefined;
       const action: CustomAction | undefined = definition?.action;
       const selectedModelId = node.type === "model" ? node.modelId : action?.kind === "model" ? action.modelId : undefined;
-      if (node.type === "delegated") {
+      if (node.type === "agent") {
+        if (modelCalls >= LIMITS.pipelineModelCalls) throw new PipelineError("fanout");
+        if (!agentTools) throw new PipelineError("agentProvider");
+        const agentModel = configured.get(node.modelId!)!;
+        const maxSteps = Math.min(node.maxSteps ?? DEFAULT_AGENT_STEPS, LIMITS.pipelineModelCalls - modelCalls);
+        if (maxSteps < 1) throw new PipelineError("fanout");
+        const systemPrompt = renderTemplate(node.prompt ?? "", input, value, variables);
+        const agent = yield* runAgentLoop({
+          nodeId: node.id, branchId: branch.branchId, model: agentModel, systemPrompt, input: value,
+          specs: agentTools.specs, execute: agentTools.execute, maxSteps, maxOutputTokens,
+          ...(node.effort === undefined ? {} : { effort: node.effort }),
+          complete, signal,
+        });
+        value = agent.output;
+        for (const completion of agent.completions) accountUsage(completion.usage);
+      } else if (node.type === "delegated") {
         const { leader, workers, validator } = resolveDelegatedModels(node, models);
         const coordinator = leader!;
         const workerModels = workers;
@@ -316,12 +341,28 @@ export async function* runPipeline(options: {
         const pass = node.condition === "equals" ? value === node.value
           : node.condition === "contains" ? value.includes(node.value!) : !value.includes(node.value!);
         port = pass ? "pass" : "fail";
+      } else if (node.type === "check" || action?.kind === "check") {
+        const customCheck = action?.kind === "check" ? action : undefined;
+        // A per-block budget, when set, overrides the workspace default from Settings; the hard
+        // LIMITS cap applies to both. Each failed attempt re-greens the fail edge until the
+        // budget is spent, then the run stops with an explicit error.
+        const configured = customCheck?.retries ?? node.checkRetries;
+        const budget = Math.min(Math.max(1, Math.floor(configured ?? checkRetries)), LIMITS.checkRetries);
+        const pass = evaluateCheck(customCheck ? customCheck.operator : node.checkOperator!,
+          customCheck ? customCheck.value : node.value, value, variables);
+        if (!pass) {
+          const attempt = (checkFailures.get(nodeId) ?? 0) + 1;
+          checkFailures.set(nodeId, attempt);
+          if (attempt > budget) throw new PipelineError("check");
+        }
+        port = pass ? "pass" : "fail";
       } else if (node.type === "variable") {
         value = node.value === undefined ? value : renderTemplate(node.value, input, value, variables);
         variables.set(node.variable!, value);
       } else if (node.type === "output" && node.prompt !== undefined) {
         value = renderTemplate(node.prompt, input, value, variables);
       }
+      for (const name of node.outputVariables ?? []) variables.set(name, value);
       if (value.length > LIMITS.textChars
         || input.length + value.length + [...variables.values()].reduce((sum, item) => sum + item.length, 0) > LIMITS.stateChars) {
         throw new PipelineError("state");

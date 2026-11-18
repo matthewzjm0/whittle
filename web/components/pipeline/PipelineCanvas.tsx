@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { DragEvent, PointerEvent } from "react";
 import type { CustomBlockDefinition, PipelineGraph, PipelineNode, PipelineEdge, StudioModel } from "@/lib/pipeline";
-import { DEFAULT_DELEGATED_WORKERS, LIMITS, AUTO_STRATEGY_LABELS, resolveDelegatedModels } from "@/lib/pipeline";
+import { DEFAULT_DELEGATED_WORKERS, LIMITS, AUTO_STRATEGY_LABELS, CHECK_OPERATOR_LABELS, resolveDelegatedModels } from "@/lib/pipeline";
 import styles from "./canvas.module.css";
 import { blockTimings, formatDuration, slowestBlockId } from "./run-stats";
 import type { RunStats } from "./run-stats";
@@ -19,8 +19,10 @@ export type PipelineNodeStatus = "running" | "complete" | "failed" | "stopped";
 const NODE_KINDS: Record<PipelineNode["type"], { label: string; mark: string; caption: string }> = {
   start: { label: "Start", mark: "GO", caption: "Entry point" },
   model: { label: "Model", mark: "AI", caption: "Model call" },
+  agent: { label: "Agent", mark: "AGT", caption: "Tool loop" },
   delegated: { label: "Delegated block", mark: "TEAM", caption: "AI-created workers" },
   condition: { label: "Condition", mark: "IF", caption: "Two branches" },
+  check: { label: "Check", mark: "CHK", caption: "Test & loop" },
   variable: { label: "Set variable", mark: "x=", caption: "Assign a value" },
   output: { label: "Output", mark: "OUT", caption: "Final result" },
   custom: { label: "Custom", mark: "<>", caption: "Reusable custom step" },
@@ -73,7 +75,11 @@ export function PipelineCanvas(props: {
     offsetY: number;
   } | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ from: string; port: PipelineEdge["port"] } | null>(null);
+  // A pending connection can start from either side: output-first awaits an input,
+  // input-first awaits an output (and either orientation removes an existing wire).
+  const [pending, setPending] = useState<
+    { direction: "out"; from: string; port: PipelineEdge["port"] } | { direction: "in"; target: string } | null
+  >(null);
   const [previewPoint, setPreviewPoint] = useState<{ x: number; y: number } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -85,7 +91,9 @@ export function PipelineCanvas(props: {
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const selectedNode = selectedId ? nodesById.get(selectedId) : undefined;
   const selectedEdge = selectedId === null ? graph.edges.find((edge) => edge.id === selectedEdgeId) : undefined;
-  const pendingNode = !disabled && pending ? nodesById.get(pending.from) : undefined;
+  const pendingNode = !disabled && pending
+    ? nodesById.get(pending.direction === "out" ? pending.from : pending.target)
+    : undefined;
   const worldWidth = Math.max(WORLD_MIN_WIDTH, ...graph.nodes.map((node) => node.x + NODE_WIDTH + 160));
   const worldHeight = Math.max(WORLD_MIN_HEIGHT, ...graph.nodes.map((node) => node.y + NODE_HEIGHT + 160));
   const runningNode = graph.nodes.find((node) => nodeStatuses[node.id] === "running")
@@ -252,9 +260,29 @@ export function PipelineCanvas(props: {
   }
 
   function connect(to: PipelineNode) {
-    if (disabled || !pending) return;
+    if (disabled || pending?.direction !== "out") return;
     const from = nodesById.get(pending.from);
-    if (!from || from.type === "output" || to.type === "start") {
+    if (!from) {
+      clearPending();
+      setMessage("Choose an output port and a valid input port.");
+      return;
+    }
+    finishConnect(from, pending.port, to);
+  }
+
+  function connectReverse(from: PipelineNode, port: PipelineEdge["port"]) {
+    if (disabled || pending?.direction !== "in") return;
+    const target = nodesById.get(pending.target);
+    if (!target) {
+      clearPending();
+      setMessage("Choose an output port and a valid input port.");
+      return;
+    }
+    finishConnect(from, port, target);
+  }
+
+  function finishConnect(from: PipelineNode, port: PipelineEdge["port"], to: PipelineNode) {
+    if (from.type === "output" || to.type === "start") {
       clearPending();
       setMessage("Choose an output port and a valid input port.");
       return;
@@ -263,9 +291,12 @@ export function PipelineCanvas(props: {
       setMessage("A block cannot connect to itself. Choose another input.");
       return;
     }
-    if (graph.edges.some((edge) => edge.from === from.id && edge.to === to.id && edge.port === pending.port)) {
+    // Reconnecting the same ports, from either side, removes the wire instead of erroring.
+    if (graph.edges.some((edge) => edge.from === from.id && edge.to === to.id && edge.port === port)) {
+      onChange({ ...graph, edges: graph.edges.filter((edge) => !(edge.from === from.id && edge.to === to.id && edge.port === port)) });
+      setSelectedEdgeId(null);
       clearPending();
-      setMessage("These ports are already connected.");
+      setMessage("Connection removed.");
       return;
     }
     if (graph.edges.length >= LIMITS.edges) {
@@ -274,22 +305,10 @@ export function PipelineCanvas(props: {
       return;
     }
 
-    const edges = graph.edges;
-    const stack = [to.id];
-    const visited = new Set<string>();
-    while (stack.length) {
-      const current = stack.pop()!;
-      if (current === from.id) {
-        setMessage("That connection would create a cycle. Choose another input.");
-        return;
-      }
-      if (visited.has(current)) continue;
-      visited.add(current);
-      for (const edge of edges) if (edge.from === current) stack.push(edge.to);
-    }
-
-    const edge: PipelineEdge = { id: crypto.randomUUID(), from: from.id, to: to.id, port: pending.port };
-    onChange({ ...graph, edges: [...edges, edge] });
+    // Loops are allowed: a Check block gates retreads with its retry budget, and the runner's
+    // step cap stops any loop wired without a check.
+    const edge: PipelineEdge = { id: crypto.randomUUID(), from: from.id, to: to.id, port };
+    onChange({ ...graph, edges: [...graph.edges, edge] });
     setSelectedEdgeId(null);
     clearPending();
     onSelect(to.id);
@@ -302,25 +321,42 @@ export function PipelineCanvas(props: {
     setAddOpen(false);
     onSelect(node.id);
     if (port === "in") {
-      if (pendingNode) connect(node);
-      else setMessage("Choose an output port first, then click this input.");
+      if (pending?.direction === "out") connect(node);
+      else if (pending?.direction === "in") {
+        // Clicking the same input twice cancels the pending connection.
+        clearPending();
+        setMessage("");
+      } else {
+        setPending({ direction: "in", target: node.id });
+        const point = portPoint(node, "in");
+        setPreviewPoint({ x: point.x - 72, y: point.y });
+        setMessage("");
+      }
       return;
     }
-    if (pending?.from === node.id && pending.port === port) {
+    if (pending?.direction === "in") {
+      connectReverse(node, port);
+      return;
+    }
+    if (pending?.direction === "out" && pending.from === node.id && pending.port === port) {
       clearPending();
       setMessage("");
       return;
     }
-    setPending({ from: node.id, port });
+    setPending({ direction: "out", from: node.id, port });
     const point = portPoint(node, port);
     setPreviewPoint({ x: point.x + 72, y: point.y });
     setMessage("");
   }
 
   function createDroppedNode(type: PipelineNode["type"], modelId: string | undefined, point: { x: number; y: number }, preset?: { label: string; prompt: string }, customBlockId?: string): PipelineNode | null {
-    const model = type === "model" ? (modelId ? models.find((item) => item.id === modelId) : models[0]) : undefined;
+    const model = type === "model" || type === "agent" ? (modelId ? models.find((item) => item.id === modelId) : models[0]) : undefined;
     if (type === "model" && !model) {
       setMessage("Add or choose a configured model before dropping a model block.");
+      return null;
+    }
+    if (type === "agent" && !model) {
+      setMessage("Add or choose a configured model before dropping an agent block.");
       return null;
     }
     const customBlock = type === "custom" ? customBlocks.find((item) => item.id === customBlockId) : undefined;
@@ -335,6 +371,7 @@ export function PipelineCanvas(props: {
       y: Math.max(16, Math.round(point.y)),
       label: preset?.label || model?.name || customBlock?.name || NODE_KINDS[type].label,
       ...(type === "model" ? { modelId: model!.id, prompt: preset?.prompt ?? "" } : {}),
+      ...(type === "agent" ? { modelId: model!.id, prompt: "" } : {}),
       ...(type === "delegated" ? {
         ...(models[0] ? { modelId: models[0].id } : {}),
         workerModelIds: models.map((item) => item.id),
@@ -342,6 +379,7 @@ export function PipelineCanvas(props: {
       } : {}),
       ...(type === "custom" ? { customBlockId: customBlock!.id } : {}),
       ...(type === "condition" ? { condition: "contains" as const, value: "" } : {}),
+      ...(type === "check" ? { checkOperator: "contains" as const, value: "" } : {}),
       ...(type === "variable" ? { variable: "result", value: "{{value}}" } : {}),
     };
   }
@@ -389,7 +427,10 @@ export function PipelineCanvas(props: {
 
   const help = disabled
     ? "Running. Select a block to inspect; editing is locked."
-    : message || (pendingNode ? "Choose an input port to connect. Escape cancels." : "Drag headers to move. Outputs connect to multiple inputs. Ctrl+wheel zooms. Delete removes a selection.");
+    : message || (pendingNode ? (pending?.direction === "in"
+      ? "Now click an output port to connect it, or to remove an existing wire between the two. Escape cancels."
+      : "Choose an input port to connect. Escape cancels.")
+      : "Drag headers to move. Outputs connect to multiple inputs. Click either end of an existing wire again to remove it. Ctrl+wheel zooms. Delete removes a selection.");
 
   return (
     <section className={styles.canvas} aria-label="Pipeline canvas">
@@ -415,7 +456,7 @@ export function PipelineCanvas(props: {
               {addOpen && !disabled && (
                 <div className={styles.addPopover} id={`${id}-add`} aria-label="Add a block">
                   <span className={styles.popoverLabel}>Blocks</span>
-                    {(["start", "delegated", "condition", "variable", "output"] as const).map((type) => (
+                    {(["start", "delegated", "agent", "condition", "variable", "output"] as const).map((type) => (
                     <button type="button" key={type} onClick={() => addBlock(type)}><span className={`${styles.menuMark} ${styles[type]}`} aria-hidden="true">{NODE_KINDS[type].mark}</span>{NODE_KINDS[type].label}</button>
                   ))}
                   <span className={styles.popoverLabel}>Your models</span>
@@ -435,7 +476,7 @@ export function PipelineCanvas(props: {
         {runningNode && <div className={`${styles.activityBanner} ${styles.activityRunning}`} role="status" aria-live="polite" aria-atomic="true">
           <span className={styles.activityIndicator} aria-hidden="true" />
           <div className={styles.activityCopy}><strong>RUNNING NOW</strong><span>{runningNode.label}</span></div>
-          <small>{runningNode.type === "delegated" ? "Planning roles and running workers" : "Processing this block"}</small>
+          <small>{runningNode.type === "delegated" ? "Planning roles and running workers" : runningNode.type === "agent" ? "Calling tools until the answer is ready" : "Processing this block"}</small>
         </div>}
         {!runningNode && failedNode && <div className={`${styles.activityBanner} ${styles.activityFailed}`} role="status" aria-live="polite" aria-atomic="true">
           <span className={styles.activityIndicator} aria-hidden="true" />
@@ -486,7 +527,7 @@ export function PipelineCanvas(props: {
                 if (!from || !to) return null;
                 const path = wirePath(portPoint(from, edge.port), portPoint(to, "in"));
                 const isSelected = selectedEdge?.id === edge.id;
-                const color = edge.port === "pass" ? "#a6e3a1" : edge.port === "fail" ? "#f38ba8" : "#89b4fa";
+                const color = edge.port === "pass" ? "#f5f5f4" : edge.port === "fail" ? "#e5484d" : "#a1a1a6";
                 return (
                   <g
                     key={edge.id}
@@ -510,12 +551,12 @@ export function PipelineCanvas(props: {
                   </g>
                 );
               })}
-              {pendingNode && pending && previewPoint && <path className={styles.pendingWire} d={wirePath(portPoint(pendingNode, pending.port), previewPoint)} />}
+              {pendingNode && pending && previewPoint && <path className={styles.pendingWire} d={pending.direction === "out" ? wirePath(portPoint(pendingNode, pending.port), previewPoint) : wirePath(portPoint(pendingNode, "in"), previewPoint)} />}
             </svg>
 
             {graph.nodes.map((node) => {
               const kind = NODE_KINDS[node.type];
-              const model = node.type === "model" ? models.find((item) => item.id === node.modelId) : undefined;
+              const model = node.type === "model" || node.type === "agent" ? models.find((item) => item.id === node.modelId) : undefined;
               const customBlock = node.type === "custom" ? customBlocks.find((item) => item.id === node.customBlockId) : undefined;
               const customAction = customBlock?.action;
               const label = node.label || model?.name || customBlock?.name || kind.label;
@@ -527,28 +568,35 @@ export function PipelineCanvas(props: {
                     : status === "stopped" ? styles.statusStopped : "";
               const statusLabel = status === "running" ? "Running" : status === "complete" ? "Done" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : "";
               const detail = node.type === "model" ? model?.model || "Choose a model in the inspector"
+                : node.type === "agent" ? `${model?.model || "Choose a model in the inspector"} · up to ${node.maxSteps ?? 24} model calls`
                 : node.type === "delegated" ? delegationDetail(node, models)
                 : node.type === "custom" ? customBlock && customAction ? customAction.kind === "model"
                   ? `Custom model step · ${models.find((item) => item.id === customAction.modelId)?.name ?? "Model unavailable"}`
                   : customAction.kind === "template" ? "Custom text template"
                     : customAction.kind === "math" ? `Custom math · ${customAction.operation} ${customAction.operand}`
-                      : customAction.kind === "http" ? `Custom API · ${customAction.method} ${customAction.url}`
-                        : "Custom cost summary"
+                      : customAction.kind === "check" ? `Custom check · ${CHECK_OPERATOR_LABELS[customAction.operator]} ${customAction.value ? `"${customAction.value.slice(0, 80)}"` : "..."} · fail loops`
+                        : customAction.kind === "http" ? `Custom API · ${customAction.method} ${customAction.url}`
+                          : "Custom cost summary"
                   : "Definition unavailable"
                 : node.type === "condition" ? `${node.condition === "not-contains" ? "Does not contain" : node.condition === "equals" ? "Equals" : "Contains"} ${node.value ? `"${node.value.slice(0, 80)}"` : "..."}`
+                : node.type === "check" ? `${CHECK_OPERATOR_LABELS[node.checkOperator ?? "contains"]} ${node.value ? `"${node.value.slice(0, 80)}"` : "..."} · fail loops`
                 : node.type === "variable" ? `${node.variable || "result"} = ${node.value || '""'}`
                 : node.type === "start" ? "The pipeline begins here"
                 : "Collect the final response";
               const customPrompt = customAction?.kind === "model" ? customAction.prompt : undefined;
-              const preview = complete ? (outputs[node.id].replace(/\s+/g, " ").slice(0, 160) || "Empty output") : (node.type === "model" ? node.prompt : customPrompt) ? (node.type === "model" ? node.prompt : customPrompt)!.replace(/\s+/g, " ").slice(0, 160) : kind.caption;
+              const blockPrompt = (node.type === "model" || node.type === "agent") ? node.prompt : customPrompt;
+              const preview = complete ? (outputs[node.id].replace(/\s+/g, " ").slice(0, 160) || "Empty output") : blockPrompt ? blockPrompt.replace(/\s+/g, " ").slice(0, 160) : kind.caption;
+              const branching = node.type === "condition" || node.type === "check" || customAction?.kind === "check";
               const ports: (PipelineEdge["port"] | "in")[] = [
                 ...(node.type !== "start" ? ["in" as const] : []),
-                ...(node.type === "condition" ? ["pass" as const, "fail" as const] : node.type !== "output" ? ["out" as const] : []),
+                ...(branching
+                  ? ["pass" as const, "fail" as const]
+                  : node.type !== "output" ? ["out" as const] : []),
               ];
               return (
                 <article
                   key={node.id}
-                  className={`${styles.node} ${styles[node.type]} ${selectedId === node.id ? styles.selected : ""} ${status === "running" ? styles.running : ""} ${status === "failed" ? styles.failedNode : ""} ${status === "stopped" ? styles.stoppedNode : ""} ${node.id === bottleneck ? styles.bottleneck : ""} ${disabled ? styles.locked : ""}`}
+                  className={`${styles.node} ${styles[node.type]} ${branching ? styles.branchingNode : ""} ${selectedId === node.id ? styles.selected : ""} ${status === "running" ? styles.running : ""} ${status === "failed" ? styles.failedNode : ""} ${status === "stopped" ? styles.stoppedNode : ""} ${node.id === bottleneck ? styles.bottleneck : ""} ${disabled ? styles.locked : ""}`}
                   style={{ left: node.x, top: node.y }}
                   aria-label={`${kind.label}: ${label}${status ? `, ${status}` : ""}`}
                   onClick={(event) => { event.stopPropagation(); selectNode(node.id); }}
@@ -574,21 +622,26 @@ export function PipelineCanvas(props: {
                     <span className={styles.preview} title={preview}>{preview}</span>
                     {timings.has(node.id) && <span className={styles.duration} title="Last run: total client-observed elapsed time across this block's executions; includes network buffering.">{node.id === bottleneck ? "Slowest " : ""}{formatDuration(timings.get(node.id)!)}</span>}
                   </div>
-                  {node.type === "condition" && <><span className={`${styles.branchLabel} ${styles.passLabel}`}>pass</span><span className={`${styles.branchLabel} ${styles.failLabel}`}>fail</span></>}
+                  {branching && <><span className={`${styles.branchLabel} ${styles.passLabel}`}>pass</span><span className={`${styles.branchLabel} ${styles.failLabel}`}>fail</span></>}
                   {ports.map((port) => {
                     const connected = graph.edges.some((edge) => port === "in" ? edge.to === node.id : edge.from === node.id && edge.port === port);
-                    const isPending = !!pendingNode && pending?.from === node.id && pending.port === port;
+                    const isPending = pending?.direction === "out"
+                      ? pending.from === node.id && pending.port === port
+                      : pending?.direction === "in" ? pending.target === node.id && port === "in" : false;
+                    const isTarget = !!pending && (pending.direction === "out"
+                      ? pending.from !== node.id && port === "in"
+                      : pending.target !== node.id && port !== "in");
                     return (
                       <button
                         type="button"
                         key={port}
-                        className={`${styles.port} ${port === "in" ? styles.inputPort : styles.outputPort} ${connected ? styles.connectedPort : ""} ${isPending ? styles.pendingPort : ""} ${pendingNode && port === "in" && pendingNode.id !== node.id ? styles.targetPort : ""}`}
+                        className={`${styles.port} ${port === "in" ? styles.inputPort : styles.outputPort} ${connected ? styles.connectedPort : ""} ${isPending ? styles.pendingPort : ""} ${isTarget ? styles.targetPort : ""}`}
                         style={{ top: port === "pass" ? 36 : port === "fail" ? 80 : NODE_HEIGHT / 2 }}
                         disabled={disabled}
                         aria-label={`${label}: ${port === "in" ? "input" : port === "out" ? "output" : `${port} output`} port${connected ? ", connected" : ""}`}
                         aria-pressed={port === "in" ? undefined : isPending}
                         aria-describedby={`${id}-help`}
-                        title={port === "in" ? "Click to connect an output to this input" : `Click to connect the ${port === "out" ? "output" : port} port`}
+                        title={port === "in" ? "Click to connect an output here, or click both ends of an existing wire to remove it" : `Click to connect the ${port === "out" ? "output" : port} port`}
                         onClick={(event) => { event.stopPropagation(); clickPort(node, port); }}
                       />
                     );

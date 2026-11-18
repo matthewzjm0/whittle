@@ -23,6 +23,7 @@ export const LIMITS = {
   contextTokens: 2_000_000,
   outputTokens: 32_768,
   providerTimeoutMs: 120_000,
+  providerTimeoutMaxMs: 600_000,
   modelCostPerMillion: 1_000_000,
   tools: 16,
   toolNameChars: 64,
@@ -31,9 +32,15 @@ export const LIMITS = {
   toolCallsPerReply: 16,
   toolCallIdChars: 128,
   toolArgumentChars: 65_536,
+  agentMaxSteps: 64,
+  checkRetries: 20,
+  checkTargetChars: 2048,
+  variablesPerNode: 8,
 } as const;
 
 export const DEFAULT_DELEGATED_WORKERS = 8;
+export const DEFAULT_AGENT_STEPS = 24;
+export const DEFAULT_CHECK_RETRIES = 3;
 
 const errors = {
   request: [400, "Invalid or oversized request."],
@@ -55,7 +62,10 @@ const errors = {
   customDns: [502, "Unable to resolve the custom API endpoint."],
   customTimeout: [504, "Custom API request timed out."],
   math: [400, "Arithmetic action requires a finite number and a non-zero divisor."],
+  check: [400, "A Check block failed on every retry. Adjust the check, its retry limit, or the wiring it loops over."],
   delegation: [502, "The coordinator returned an invalid worker plan after one retry."],
+  agent: [502, "The agent did not produce a final answer within its step budget."],
+  agentProvider: [502, "Agent tools are not available on this server."],
   timeout: [504, "Model request timed out."],
   cancelled: [499, "Request cancelled."],
   origin: [403, "A same-origin POST request is required."],
@@ -67,7 +77,9 @@ export class PipelineError extends Error {
   readonly detail?: string;
 
   constructor(readonly code: keyof typeof errors, detail?: string) {
-    const safe = detail && /^(?:[a-z0-9.-]{1,253}|HTTP \d{3})$/i.test(detail) ? detail : undefined;
+    // Details are sanitized: hostnames, bare HTTP codes, or an HTTP code plus up to two fixed
+    // allowlisted reason slugs (see provider.ts). Provider response bodies are never echoed.
+    const safe = detail && /^(?:[a-z0-9.-]{1,253}|HTTP \d{3}(?: [a-z0-9-]{1,40}){0,2})$/i.test(detail) ? detail : undefined;
     super(safe ? `${errors[code][1].replace(/\.$/, "")} (${safe}).` : errors[code][1]);
     this.name = "PipelineError";
     this.status = errors[code][0];

@@ -28,7 +28,7 @@ export function applyResponseModeToGraph(graph: PipelineGraph, mode: ResponseMod
   const instruction = responseModeInstruction(mode);
   return {
     ...graph,
-    nodes: graph.nodes.map((node) => node.type === "model" || node.type === "delegated"
+    nodes: graph.nodes.map((node) => node.type === "model" || node.type === "agent" || node.type === "delegated"
       ? { ...node, prompt: appendInstruction(node.prompt, instruction) } : node),
   };
 }

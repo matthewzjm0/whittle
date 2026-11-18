@@ -3,6 +3,7 @@ import type {
 } from "./types";
 import { LIMITS, PipelineError } from "./limits";
 import { isDelegationAuto } from "./delegation";
+import { checkInputProblems, isCheckOperator } from "./check";
 import { parseCustomEndpoint, parseEndpoint } from "./endpoint";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -34,6 +35,12 @@ function optionalModelIds(value: unknown): value is string[] | undefined {
   if (value === undefined) return true;
   return Array.isArray(value) && value.length <= LIMITS.models
     && value.every((id) => text(id, 128, 1)) && new Set(value).size === value.length;
+}
+
+function optionalVariableList(value: unknown): value is string[] | undefined {
+  if (value === undefined) return true;
+  return Array.isArray(value) && value.length > 0 && value.length <= LIMITS.variablesPerNode
+    && value.every((name) => isVariableName(name)) && new Set(value).size === value.length;
 }
 
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
@@ -117,6 +124,13 @@ function validateCustomAction(value: unknown): asserts value is CustomAction {
     if (!keys(value, ["kind", "operation", "operand"])
       || !["add", "subtract", "multiply", "divide"].includes(value.operation as string)
       || typeof value.operand !== "number" || !Number.isFinite(value.operand) || Math.abs(value.operand) > 1_000_000_000_000) {
+      throw new PipelineError("custom");
+    }
+  } else if (value.kind === "check") {
+    if (!keys(value, ["kind", "operator", "value", "retries"])
+      || !isCheckOperator(value.operator)
+      || checkInputProblems(value.operator, value.value as string | undefined)
+      || !(value.retries === undefined || integer(value.retries, 1, LIMITS.checkRetries))) {
       throw new PipelineError("custom");
     }
   } else if (value.kind === "http") {
@@ -239,8 +253,8 @@ export function assertContext(model: StudioModel, messages: Message[], maxOutput
 
 export type GraphValidationCode =
   | "custom-config" | "graph-bounds" | "node-fields" | "template-size" | "edge-fields"
-  | "edge-port" | "duplicate-edge" | "start-count" | "cycle" | "unfinished-path"
-  | "model-missing" | "leader-missing" | "leader-pool" | "worker-missing" | "worker-pool"
+  | "edge-port" | "duplicate-edge" | "start-count" | "unfinished-path" | "check-incomplete"
+  | "model-missing" | "agent-missing" | "leader-missing" | "leader-pool" | "worker-missing" | "worker-pool"
   | "validator-missing" | "worker-limit" | "custom-missing" | "custom-model-missing"
   | "condition-incomplete" | "variable-incomplete";
 export type GraphValidationIssue = { code: GraphValidationCode; message: string };
@@ -260,14 +274,14 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   const ids = new Set<string>();
   let templateSize = 0;
   for (const node of graph.nodes) {
-    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "value", "variable"])
+    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator", "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps"])
       || !text(node.id, 128, 1) || ids.has(node.id)
-      || !["start", "model", "delegated", "custom", "condition", "variable", "output"].includes(node.type as string)
+      || !["start", "model", "agent", "delegated", "custom", "condition", "check", "variable", "output"].includes(node.type as string)
       || typeof node.x !== "number" || !Number.isFinite(node.x) || Math.abs(node.x) > 100_000
       || typeof node.y !== "number" || !Number.isFinite(node.y) || Math.abs(node.y) > 100_000
       || !text(node.label, 256)
       || !optionalText(node.modelId, 128) || !optionalText(node.customBlockId, 128) || !optionalText(node.prompt, LIMITS.templateChars)
-      || !(node.effort === undefined || isReasoningEffort(node.effort) && (node.type === "model" || node.type === "delegated" || node.type === "custom"))
+      || !(node.effort === undefined || isReasoningEffort(node.effort) && (node.type === "model" || node.type === "agent" || node.type === "delegated" || node.type === "custom"))
        || !optionalModelIds(node.workerModelIds) || !optionalModelIds(node.leaderPool) || !optionalModelIds(node.workerPool)
        || !optionalText(node.validatorModelId, 128)
       || !(node.leaderAuto === undefined || isDelegationAuto(node.leaderAuto))
@@ -278,8 +292,14 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
        || (node.type !== "delegated" && (node.workerModelIds !== undefined || node.leaderAuto !== undefined || node.leaderPool !== undefined
          || node.validatorModelId !== undefined
          || node.workerAuto !== undefined || node.workerPool !== undefined || node.maxWorkers !== undefined))
+      || (node.maxSteps !== undefined && (node.type !== "agent" || !integer(node.maxSteps, 1, LIMITS.agentMaxSteps)))
+      || !(node.checkRetries === undefined || node.type === "check" && integer(node.checkRetries, 1, LIMITS.checkRetries))
       || !optionalText(node.value, LIMITS.templateChars) || !optionalText(node.variable, 64)
-      || !(node.condition === undefined || ["contains", "not-contains", "equals"].includes(node.condition as string))) {
+      || !(node.condition === undefined || ["contains", "not-contains", "equals"].includes(node.condition as string))
+      || !(node.checkOperator === undefined || node.type === "check" && isCheckOperator(node.checkOperator))
+      || !optionalVariableList(node.outputVariables) || !optionalVariableList(node.readVariables)
+      || ((node.outputVariables !== undefined || node.readVariables !== undefined)
+        && !["model", "agent", "delegated", "custom"].includes(node.type as string))) {
       return [{ code: "node-fields", message: "Nodes must have valid bounded fields and unique IDs." }];
     }
     ids.add(node.id);
@@ -290,6 +310,8 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   const nodes = new Map(typed.nodes.map((node) => [node.id, node]));
   const edges = new Map<string, Map<string, string[]>>();
   const edgeIds = new Set<string>();
+  // Needed in the edge loop: custom blocks with a check action branch like Condition / Check.
+  const customBlockMap = customBlocks === undefined ? undefined : new Map(customBlocks.map((block) => [block.id, block]));
   for (const edge of typed.edges) {
     if (!record(edge) || !keys(edge, ["id", "from", "to", "port"])
       || !text(edge.id, 128, 1) || edgeIds.has(edge.id)
@@ -300,8 +322,15 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
     edgeIds.add(edge.id);
     const source = nodes.get(edge.from)!;
     const target = nodes.get(edge.to)!;
-    if (source.type === "output" || target.type === "start"
-      || (source.type === "condition" ? edge.port === "out" : edge.port !== "out")) {
+    const sourceDefinition = source.type === "custom" && customBlockMap
+      ? customBlockMap.get(source.customBlockId ?? "")
+      : undefined;
+    const branching = source.type === "condition" || source.type === "check" || sourceDefinition?.action.kind === "check";
+    // Without the block definitions a custom node's shape is unknown, so any port is accepted.
+    const portValid = source.type === "custom" && customBlockMap === undefined
+      ? true
+      : branching ? edge.port !== "out" : edge.port === "out";
+    if (source.type === "output" || target.type === "start" || !portValid) {
       errors.push({ code: "edge-port", message: "Edge port is incompatible with its node, or connects into Start / out of Output." });
     }
     const ports = edges.get(edge.from) ?? new Map<string, string[]>();
@@ -313,17 +342,8 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   }
   const starts = typed.nodes.filter((node) => node.type === "start");
   if (starts.length !== 1) errors.push({ code: "start-count", message: "Graph must contain exactly one Start." });
-  const visited = new Set<string>();
-  const visiting = new Set<string>();
-  function visit(id: string): void {
-    if (visiting.has(id)) { errors.push({ code: "cycle", message: "Graph must not contain cycles." }); return; }
-    if (visited.has(id)) return;
-    visiting.add(id);
-    for (const targets of edges.get(id)?.values() ?? []) for (const to of targets) visit(to);
-    visiting.delete(id);
-    visited.add(id);
-  }
-  for (const id of nodes.keys()) visit(id);
+  // Cycles are allowed: Check blocks gate them with retries and the runner's step cap stops any
+  // loop a user wires without a check. Nothing here rejects a looping graph.
   const reachable = new Set<string>();
   function reach(id: string): void {
     if (reachable.has(id)) return;
@@ -332,16 +352,21 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   }
   if (starts.length === 1) reach(starts[0].id);
   const modelIds = models === undefined ? undefined : new Set(models.map((model) => model.id));
-  const customBlockMap = customBlocks === undefined ? undefined : new Map(customBlocks.map((block) => [block.id, block]));
   for (const id of reachable) {
     const node = nodes.get(id)!;
     const ports = edges.get(id);
-    if (node.type !== "output" && (node.type === "condition"
-      ? !ports?.has("pass") || !ports?.has("fail") : !ports?.has("out"))) {
-      errors.push({ code: "unfinished-path", message: "Every reachable path must terminate at Output; Condition needs pass and fail edges." });
+    const definition = node.type === "custom" && customBlockMap ? customBlockMap.get(node.customBlockId ?? "") : undefined;
+    const branching = node.type === "condition" || node.type === "check" || definition?.action.kind === "check";
+    if (node.type !== "output" && (node.type === "custom" && customBlockMap === undefined
+      ? !ports || ![...ports.keys()].length
+      : branching ? !ports?.has("pass") || !ports?.has("fail") : !ports?.has("out"))) {
+      errors.push({ code: "unfinished-path", message: "Every reachable path must terminate at Output; Condition and Check need pass and fail edges." });
     }
     if (node.type === "model" && (!node.modelId || (modelIds && !modelIds.has(node.modelId)))) {
       errors.push({ code: "model-missing", message: "Every reachable Model must reference a configured model." });
+    }
+    if (node.type === "agent" && (!node.modelId || (modelIds && !modelIds.has(node.modelId)))) {
+      errors.push({ code: "agent-missing", message: "Every reachable Agent block must reference a configured model." });
     }
     if (node.type === "delegated") {
       if (node.leaderAuto === undefined) {
@@ -366,16 +391,22 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
       }
     }
     if (node.type === "custom") {
-      const definition = node.customBlockId ? customBlockMap?.get(node.customBlockId) : undefined;
       if (!definition) {
         errors.push({ code: "custom-missing", message: "Every reachable Custom node must reference a configured custom block." });
       } else if (definition.action.kind === "model"
         && (!definition.action.modelId || (modelIds && !modelIds.has(definition.action.modelId)))) {
         errors.push({ code: "custom-model-missing", message: "Every reachable custom model action must reference a configured model." });
+      } else if (definition.action.kind === "check") {
+        const problem = checkInputProblems(definition.action.operator, definition.action.value);
+        if (problem) errors.push({ code: "custom-config", message: problem });
       }
     }
     if (node.type === "condition" && (node.condition === undefined || node.value === undefined)) {
       errors.push({ code: "condition-incomplete", message: "Reachable Condition needs an operator and literal comparison value." });
+    }
+    if (node.type === "check") {
+      const problem = checkInputProblems(node.checkOperator, node.value);
+      if (problem) errors.push({ code: "check-incomplete", message: problem });
     }
     if (node.type === "variable" && !isVariableName(node.variable)) {
       errors.push({ code: "variable-incomplete", message: "Reachable Variable needs a non-reserved identifier." });
@@ -394,14 +425,17 @@ export function validateRequest(value: unknown): PipelineRequest {
     if (!keys(value, ["mode", "connection"])) throw new PipelineError("request");
     validateModelConnection(value.connection);
   } else if (value.mode === "chat") {
-    if (!integer(value.maxOutputTokens, 1, LIMITS.outputTokens)) throw new PipelineError("request");
-    if (!keys(value, ["mode", "model", "messages", "maxOutputTokens"])) throw new PipelineError("request");
+    if (!integer(value.maxOutputTokens, 1, LIMITS.outputTokens)
+      || !keys(value, ["mode", "model", "messages", "maxOutputTokens", "timeoutMs"])
+      || !(value.timeoutMs === undefined || integer(value.timeoutMs, 10_000, LIMITS.providerTimeoutMaxMs))) throw new PipelineError("request");
     validateModels([value.model]);
     assertContext(value.model as StudioModel, value.messages as Message[], value.maxOutputTokens);
   } else if (value.mode === "pipeline") {
     if (!integer(value.maxOutputTokens, 1, LIMITS.outputTokens)
-      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks"])
-      || !text(value.input, LIMITS.inputChars)) throw new PipelineError("request");
+      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs"])
+      || !text(value.input, LIMITS.inputChars)
+      || !(value.maxCheckRetries === undefined || integer(value.maxCheckRetries, 1, LIMITS.checkRetries))
+      || !(value.timeoutMs === undefined || integer(value.timeoutMs, 10_000, LIMITS.providerTimeoutMaxMs))) throw new PipelineError("request");
     validateModels(value.models);
     const customBlocks = value.customBlocks === undefined ? [] : value.customBlocks;
     validateCustomBlocks(customBlocks);

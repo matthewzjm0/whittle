@@ -16,6 +16,33 @@ export function reasoningPayload(hostname: string, effort?: ReasoningEffort): ob
   return effort === undefined ? {} : hostname === "openrouter.ai" ? { reasoning: { effort } } : { reasoning_effort: effort };
 }
 
+/**
+ * Classifies a provider error body into a fixed allowlisted slug instead of echoing the body.
+ * Bodies are provider-controlled but treated as untrusted: only these slugs reach the UI.
+ */
+const PROVIDER_REASON_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/free-models-per-day|free[-_ ]?daily/i, "free-per-day"],
+  [/free-models-per-minute|free[-_ ]?per[-_ ]?minute/i, "free-per-minute"],
+  [/per[-_ ]?day|daily/i, "per-day"],
+  [/per[-_ ]?minute/i, "per-minute"],
+  [/insufficient|credit|balance/i, "insufficient-credits"],
+  [/rate.?limit|too many requests|quota/i, "rate-limited"],
+];
+
+export function providerStatusDetail(status: number, body: string): string {
+  let message = body;
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown };
+    if (typeof parsed.error === "string") message = parsed.error;
+    else if (parsed.error && typeof parsed.error === "object" && typeof (parsed.error as { message?: unknown }).message === "string") message = (parsed.error as { message: string }).message;
+    else if (typeof parsed.message === "string") message = parsed.message;
+  } catch { /* Plain-text bodies classify as-is. */ }
+  for (const [pattern, slug] of PROVIDER_REASON_PATTERNS) {
+    if (pattern.test(message) || pattern.test(body)) return `HTTP ${status} ${slug}`;
+  }
+  return `HTTP ${status}`;
+}
+
 export async function resolveEndpoint(
   url: URL,
   resolve: Resolver = (hostname) => lookup(hostname, { all: true, verbatim: true }),
@@ -74,7 +101,7 @@ export function createComplete(options: {
   timeoutMs?: number;
   allowLoopback?: boolean;
 } = {}): Complete {
-  const timeoutMs = Math.min(LIMITS.providerTimeoutMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
+  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
   return async (model, messages, maxOutputTokens, signal, effort, tools) => {
     checkAbort(signal);
     if (effort !== undefined && !isReasoningEffort(effort)) throw new PipelineError("request");
@@ -135,8 +162,13 @@ export function createComplete(options: {
           }, (response) => {
             // Native HTTP never follows redirects, including redirects into local networks.
             if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
-              reject(new PipelineError("provider", `HTTP ${response.statusCode}`));
-              response.destroy();
+              const status = response.statusCode ?? 0;
+              const parts: Buffer[] = [];
+              let read = 0;
+              response.on("data", (chunk: Buffer) => { read += chunk.length; if (read <= 4096) parts.push(chunk); });
+              response.on("aborted", () => reject(new PipelineError("provider", `HTTP ${status}`)));
+              response.on("error", () => reject(new PipelineError("provider", `HTTP ${status}`)));
+              response.on("end", () => reject(new PipelineError("provider", providerStatusDetail(status, Buffer.concat(parts).toString("utf8")))));
               return;
             }
             const declaredSize = Number(response.headers["content-length"]);
@@ -228,7 +260,7 @@ export async function discoverOpenAIModels(
   if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
   const basePath = url.pathname.replace(/\/+$/, "");
   const endpointPath = basePath.endsWith("/models") ? basePath : `${basePath}/models`;
-  const timeoutMs = Math.min(LIMITS.providerTimeoutMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
+  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort();
@@ -347,7 +379,7 @@ export function createCustomHttp(options: {
   timeoutMs?: number;
   allowLoopback?: boolean;
 } = {}): CustomHttp {
-  const timeoutMs = Math.min(LIMITS.providerTimeoutMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
+  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
   return async ({ definition, input, value, variables, signal }: CustomHttpRequest) => {
     checkAbort(signal);
     validateCustomBlocks([definition]);

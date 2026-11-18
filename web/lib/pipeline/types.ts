@@ -1,3 +1,5 @@
+import type { CheckOperator } from "./check";
+
 export interface StudioModel {
   id: string;
   name: string;
@@ -47,9 +49,12 @@ export interface Message {
   toolCallId?: string;
 }
 
+/** Check-block test operators; values live in ./check. */
+export type { CheckOperator } from "./check";
+
 export interface PipelineNode {
   id: string;
-  type: "start" | "model" | "delegated" | "custom" | "condition" | "variable" | "output";
+  type: "start" | "model" | "agent" | "delegated" | "custom" | "condition" | "check" | "variable" | "output";
   x: number;
   y: number;
   label: string;
@@ -65,8 +70,21 @@ export interface PipelineNode {
   customBlockId?: string;
   prompt?: string;
   condition?: "contains" | "not-contains" | "equals";
+  /** Check blocks only: deterministic test applied to the previous block's output. */
+  checkOperator?: CheckOperator;
+  /** Check blocks only; optional per-block retry budget for the fail edge, overriding the workspace default. */
+  checkRetries?: number;
   value?: string;
   variable?: string;
+  /**
+   * Model, Agent, Delegated and Custom blocks only: after the block completes, its output is
+   * stored in each listed variable for later steps to read with {{name}}.
+   */
+  outputVariables?: string[];
+  /** Same block types as outputVariables: reference list of variable names the prompt reads. */
+  readVariables?: string[];
+  /** Agent blocks only: maximum number of model calls inside the block's tool loop. */
+  maxSteps?: number;
 }
 
 export interface PipelineEdge {
@@ -91,6 +109,7 @@ export type CustomAction =
   | { kind: "model"; modelId: string; prompt: string }
   | { kind: "template"; template: string }
   | { kind: "math"; operation: "add" | "subtract" | "multiply" | "divide"; operand: number }
+  | { kind: "check"; operator: CheckOperator; value?: string; retries?: number }
   | {
       kind: "http";
       method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -120,14 +139,18 @@ export interface CustomHttpRequest {
 
 export type CustomHttp = (request: CustomHttpRequest) => Promise<string>;
 
-export interface PipelineEvent {
-  type: "node-start" | "node-complete" | "complete" | "error";
+export type PipelineEvent = {
+  type: "node-start" | "node-complete" | "complete" | "error" | "node-iteration";
   nodeId?: string;
   branchId?: string;
   output?: string;
   error?: string;
   usage?: TokenUsage;
-}
+  /** Agent blocks only, for type "node-iteration": this event's 1-based model call within the block. */
+  iteration?: number;
+  /** Agent blocks only, for type "node-iteration": the tool name when a tool result is reported. */
+  tool?: string;
+};
 
 export interface CompletionResult {
   text: string;
@@ -144,9 +167,19 @@ export type Complete = (
   tools?: ToolSpec[],
 ) => Promise<CompletionResult>;
 
+/**
+ * Server-side tool set offered to agent blocks. Workspace tools satisfy this structurally,
+ * but the runner never imports the filesystem implementation: index.ts stays browser-safe.
+ */
+export interface AgentTools {
+  specs: ToolSpec[];
+  /** Executes one tool call. Failures are returned to the model as "Error: ..." text; only cancellation throws. */
+  execute(call: ToolCall, signal: AbortSignal): Promise<string>;
+}
+
 export type PipelineRequest =
   | { mode: "models"; connection: ModelConnection }
-  | { mode: "chat"; model: StudioModel; messages: Message[]; maxOutputTokens: number }
+  | { mode: "chat"; model: StudioModel; messages: Message[]; maxOutputTokens: number; timeoutMs?: number }
   | {
       mode: "pipeline";
       graph: PipelineGraph;
@@ -154,4 +187,8 @@ export type PipelineRequest =
       input: string;
       maxOutputTokens: number;
       customBlocks?: CustomBlockDefinition[];
+      /** Retries allowed for each reachable Check block's fail edge before the run errors. */
+      maxCheckRetries?: number;
+      /** Optional per-request provider timeout override, clamped by LIMITS.providerTimeoutMaxMs. */
+      timeoutMs?: number;
     };

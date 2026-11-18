@@ -37,7 +37,7 @@ test("attachments report scanned PDFs, oversize files, and truncation", async ({
 });
 
 test("attached text is sent through a saved pipeline", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("File pipeline");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -50,7 +50,7 @@ test("attached text is sent through a saved pipeline", async ({ page }) => {
 });
 
 test("edits survive switching, save and reload", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   const name = page.getByRole("textbox", { name: "Pipeline name" });
   await name.fill("First workflow");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -71,14 +71,14 @@ test("edits survive switching, save and reload", async ({ page }) => {
 test("malformed browser storage is not overwritten", async ({ page }) => {
   const broken = "{broken workspace";
   await page.addInitScript(({ storageKey, raw }) => localStorage.setItem(storageKey, raw), { storageKey: key, raw: broken });
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await expect(page.locator("footer[role=status]")).toContainText("left untouched");
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Do not overwrite");
   await expect.poll(() => page.evaluate((storageKey) => localStorage.getItem(storageKey), key)).toBe(broken);
 });
 
 test("workspace export can be imported and restored", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   const name = page.getByRole("textbox", { name: "Pipeline name" });
   await name.fill("Exported workflow");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -95,7 +95,7 @@ test("workspace export can be imported and restored", async ({ page }) => {
 });
 
 test("model and custom block dialogs open and close", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("complementary", { name: "Block library" }).getByRole("button", { name: "+ Add model", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Close model connection" }).click();
@@ -106,7 +106,7 @@ test("model and custom block dialogs open and close", async ({ page }) => {
 });
 
 test("custom HTTP blocks keep fixed request headers across a reload", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("button", { name: "+ Create custom block" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Block name").fill("Notion write");
@@ -121,7 +121,7 @@ test("custom HTTP blocks keep fixed request headers across a reload", async ({ p
 });
 
 test("chat runs a saved pipeline and shows the output", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -138,7 +138,7 @@ test("chat runs a saved pipeline and shows the output", async ({ page }) => {
 });
 
 test("chat composer shows a rough run estimate for the selected pipeline", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -150,13 +150,13 @@ test("chat composer shows a rough run estimate for the selected pipeline", async
 });
 
 test("chat refuses to send through an unsaved pipeline", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("complementary", { name: "Conversations" }).getByRole("button", { name: "+ New conversation" }).click();
   await page.getByLabel("Chat execution").selectOption({ label: "Pass through" });
-  await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+  await page.getByRole("button", { name: "Pipelines", exact: true }).click();
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through edited");
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.getByText("This pipeline has unsaved changes")).toBeVisible();
@@ -164,7 +164,7 @@ test("chat refuses to send through an unsaved pipeline", async ({ page }) => {
 });
 
 test("undo restores added and deleted blocks", async ({ page }) => {
-  await page.goto("/builder");
+  await page.goto("/builder?tab=pipeline");
   const canvas = page.getByRole("region", { name: "Pipeline canvas" });
   const library = page.getByRole("complementary", { name: "Block library" });
   await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();

@@ -162,7 +162,7 @@ export function parseExportSpec(source: string): ExportSpec | undefined {
       if (cells.length !== width) throw new FileExportError("Export tables must be rectangular with 1-32 columns.");
       budget.cells += cells.length;
       if (budget.cells > EXPORT_LIMITS.cells) throw new FileExportError("Export specification exceeds 10000 cells in total.");
-      return cells.map((cell) => {
+      return cells.map((cell): CellValue => {
         if (typeof cell === "string") return stringValue(cell, EXPORT_LIMITS.cellChars);
         if (cell === null || typeof cell === "boolean" || (typeof cell === "number" && Number.isFinite(cell))) return cell;
         throw new FileExportError("Export cells must be text, finite numbers, booleans, or null; formula objects are not supported.");

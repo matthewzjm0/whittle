@@ -24,6 +24,7 @@ export type ModelCall = { node: PipelineNode; modelId: string; prompt: string; r
 export function reachableModelCalls(graph: PipelineGraph, customBlocks: readonly CustomBlockDefinition[], models: readonly StudioModel[]): ModelCall[] {
   return reachableNodes(graph).flatMap((node) => {
     if (node.type === "model" && node.modelId) return [{ node, modelId: node.modelId, prompt: node.prompt ?? "", role: "Model step" }];
+    if (node.type === "agent" && node.modelId) return [{ node, modelId: node.modelId, prompt: node.prompt ?? "", role: "Agent step" }];
     if (node.type === "custom") {
       const definition = customBlocks.find((block) => block.id === node.customBlockId);
       if (definition?.action.kind === "model") return [{ node, modelId: definition.action.modelId, prompt: definition.action.prompt, role: "Custom model step" }];

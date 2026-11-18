@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
+import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
 import type { CustomBlockDefinition, DelegationAuto, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { Field } from "./Field";
 import { ModelDialog } from "./ModelDialog";
@@ -29,13 +29,25 @@ import s from "./studio.module.css";
 const BLOCKS = [
   { type: "start", mark: "GO", label: "Start", detail: "Receive your input" },
   { type: "delegated", mark: "TEAM", label: "Team", detail: "Coordinate parallel workers" },
+  { type: "agent", mark: "AGT", label: "Agent", detail: "Call tools until answered" },
   { type: "condition", mark: "IF", label: "Condition", detail: "Branch on response text" },
   { type: "variable", mark: "x=", label: "Set variable", detail: "Keep or transform a value" },
   { type: "output", mark: "OUT", label: "Output", detail: "Return the final result" },
 ] as const;
 
+/** Comma-separated variable names; invalid or duplicate names are dropped. */
+function parseVariableList(text: string): string[] {
+  const names = new Map<string, true>();
+  for (const part of text.split(",")) {
+    const name = part.trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) && !["input", "value"].includes(name)) names.set(name, true);
+  }
+  return [...names.keys()];
+}
+
 function customBlockKind(block: CustomBlockDefinition) {
   switch (block.action.kind) {
+    case "check": return "Check";
     case "model": return "Model step";
     case "template": return "Text template";
     case "math": return "Number operation";
@@ -50,6 +62,7 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
     case "model": return `${models.find((model) => model.id === action.modelId)?.name ?? "Model unavailable"} · ${action.prompt || "No instructions"}`;
     case "template": return action.template || "Returns the rendered text template";
     case "math": return `${action.operation} ${action.operand}`;
+    case "check": return `${CHECK_OPERATOR_LABELS[action.operator]}${action.value ? ` ${action.value}` : ""}${action.retries ? ` · ${action.retries} retries` : ""}`;
     case "http": return `${action.method} ${action.url}`;
     case "cost": return "Summarizes model usage costs accumulated so far";
   }
@@ -61,7 +74,7 @@ export function PipelineStudio() {
   const runMetrics = useRunStats();
   const [state, setState] = useState(initialState);
   const [ready, setReady] = useState(false);
-  const [tab, setTab] = useState<"pipeline" | "chat">("pipeline");
+  const [tab, setTab] = useState<"pipeline" | "chat" | "settings">("chat");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -104,7 +117,9 @@ export function PipelineStudio() {
       unparsedStorageRef.current = null;
     } catch { setStatus("Saved workspace could not be loaded and was left untouched. Export it for recovery, or import a valid backup."); }
     setReady(true);
-    if (new URLSearchParams(window.location.search).get("tab") === "chat") setTab("chat");
+    // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    if (requested === "pipeline" || requested === "chat" || requested === "settings") setTab(requested);
     return () => requestRef.current?.abort();
   }, []);
 
@@ -245,13 +260,16 @@ export function PipelineStudio() {
     if (state.graph.nodes.length >= LIMITS.nodes) { setError("A pipeline can contain at most 64 blocks."); return; }
     const model = state.models.find((m) => m.id === modelId);
     const coordinator = type === "delegated" ? model ?? state.models[0] : undefined;
+    const agentModel = type === "agent" ? model ?? state.models[0] : undefined;
     const customBlock = state.customBlocks.find((block) => block.id === customBlockId);
     if (type === "model" && !model) { setModelEditor("new"); return; }
+    if (type === "agent" && !agentModel) { setModelEditor("new"); return; }
     if (type === "custom" && !customBlock) { setError("Choose an available custom block from the library."); return; }
     const node: PipelineNode = {
       id: crypto.randomUUID(), type, label: preset?.label ?? (type === "delegated" ? "Delegated block" : undefined) ?? model?.name ?? customBlock?.name ?? BLOCKS.find((b) => b.type === type)?.label ?? "Model",
       x: 360 + (state.graph.nodes.length % 3) * 24, y: 120 + Math.floor(state.graph.nodes.length / 3) * 150,
       ...(type === "model" ? { modelId, prompt: preset?.prompt ?? "" } : {}),
+      ...(type === "agent" ? { modelId: agentModel?.id, prompt: "" } : {}),
       ...(type === "delegated" ? {
         ...(coordinator ? { modelId: coordinator.id } : {}),
         workerModelIds: state.models.map((item) => item.id),
@@ -259,6 +277,7 @@ export function PipelineStudio() {
       } : {}),
       ...(type === "custom" ? { customBlockId: customBlock!.id } : {}),
       ...(type === "condition" ? { condition: "contains", value: "" } : {}),
+      ...(type === "check" ? { checkOperator: "contains" as const, value: "" } : {}),
       ...(type === "variable" ? { variable: "result", value: "{{value}}" } : {}),
     };
     changeGraph({ ...state.graph, nodes: [...state.graph.nodes, node] });
@@ -377,7 +396,7 @@ export function PipelineStudio() {
   async function streamPipelineEvents(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
     const response = await fetch("/api/pipeline", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens }),
+      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs }),
     });
     if (!response.ok) throw new Error((await response.json()).error || `Request failed (${response.status}).`);
     if (!response.body) throw new Error("The pipeline did not return a result stream.");
@@ -400,6 +419,10 @@ export function PipelineStudio() {
         if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "running" }));
         const node = graph.nodes.find((item) => item.id === event.nodeId);
         setStatus(node?.type === "delegated" ? `Planning and running workers: ${node.label}...` : `Running ${node?.label ?? "pipeline block"}...`);
+      }
+      if (event.type === "node-iteration") {
+        const node = event.nodeId ? graph.nodes.find((item) => item.id === event.nodeId) : undefined;
+        setStatus(`${node?.label ?? "Agent block"} · model call ${event.iteration ?? ""} ${event.tool ? `· ran tool ${event.tool}` : "· choosing next action"}...`.replace(/\s+/g, " "));
       }
       if (event.type === "node-complete" && event.nodeId) {
         setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "complete" }));
@@ -531,7 +554,7 @@ export function PipelineStudio() {
           ...selectedPipeline.graph,
           nodes: selectedPipeline.graph.nodes.map((node) => {
             if (!conversation.system.trim()) return node;
-            if (node.type === "model" || node.type === "delegated") {
+            if (node.type === "model" || node.type === "agent" || node.type === "delegated") {
               return { ...node, prompt: [conversation.system.trim(), node.prompt].filter(Boolean).join("\n\n") };
             }
             return node;
@@ -546,7 +569,7 @@ export function PipelineStudio() {
       } else {
         const response = await fetch("/api/pipeline", {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-          body: JSON.stringify({ mode: "chat", model: chatModel, messages: requestMessages, maxOutputTokens: chatOutputTokens }),
+          body: JSON.stringify({ mode: "chat", model: chatModel, messages: requestMessages, maxOutputTokens: chatOutputTokens, timeoutMs: state.providerTimeoutMs }),
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
@@ -657,27 +680,39 @@ export function PipelineStudio() {
   const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
   const leaderPool = selectedNode?.leaderPool ?? [];
   const workerPool = selectedNode?.workerPool ?? [];
+  const settingsFields = <>
+    <Field label="Max retries per Check" hint={`How many times each reachable Check block may take its fail edge (up to ${LIMITS.checkRetries}). A failed, looping check then stops the run with a named error; the global execution cap is the backstop.`}>
+      <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={!!busy}
+        onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
+    </Field>
+    <Field label="Response detail" hint="This mode changes instructions sent to model steps and direct chat."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
+    <Field label="Output token reservation" hint="Auto reserves up to 512 tokens for Minimal or 4096 for Detailed, clamped to estimated remaining context. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
+    <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
+    {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
+  </>;
 
   return (
     <div className={s.studio}>
       <header className={s.header}>
         <button className={s.mobileButton} onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle library" aria-expanded={sidebarOpen}>&#9776;</button>
-        <Link href="/builder" className={s.brand} title="Pipeline Studio"><span className={s.brandMark}>P</span><span>Pipeline<span className={s.brandDim}> Studio</span></span></Link>
+        <Link href="/builder" className={s.brand} title="Whittle"><span className={s.brandMark}>W</span><span>Whittle</span></Link>
         <nav className={s.tabs} aria-label="Studio views">
-          <button className={tab === "pipeline" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("pipeline"); setError(""); }}>Pipeline</button>
           <button className={tab === "chat" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("chat"); setError(""); }}>Chat</button>
+          <button className={tab === "pipeline" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("pipeline"); setError(""); }}>Pipelines</button>
+          <button className={tab === "settings" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("settings"); setError(""); }}>Settings</button>
         </nav>
         <div className={s.headerActions}>
           <span className={s.localBadge}>LOCAL WORKSPACE</span>
-          <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : "Inspector"}</button>
+          <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : tab === "settings" ? "Settings" : "Inspector"}</button>
           <button className={s.primaryButton} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
         </div>
       </header>
 
       <div className={s.body}>
         {sidebarOpen && <button className={s.scrim} aria-label="Close library" onClick={() => setSidebarOpen(false)} />}
-        <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : "Conversations"}>
-          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : "Conversations"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : String(state.conversations.length).padStart(2, "0")}</span></div>
+        <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
+          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
+          {tab === "settings" && <p className={s.sidebarHint}>Run-scoped settings for every pipeline. Open the Inspector here to edit them.</p>}
           {tab === "pipeline" ? <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
             <BlueprintGallery models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onCreate={(pipeline) => {
@@ -703,14 +738,19 @@ export function PipelineStudio() {
               <p className={s.customBlockHint}>Build reusable model, text, math, API, or cost steps. Model prompts do not browse automatically; HTTP blocks call only the API you configure.</p>
               {state.customBlocks.map((block) => <div className={s.customBlockRow} key={block.id}>
                 <button className={s.customBlockAdd} title={`Add ${block.name} block`} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "custom", customBlockId: block.id, label: block.name }))} onClick={() => addCustomBlock(block)}>
-                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "http" ? "API" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
+                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "check" ? "CHK" : block.action.kind === "http" ? "API" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
                 </button>
                 <button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit custom block ${block.name}`} onClick={() => setCustomBlockEditor(block.id)}>Edit</button>
               </div>)}
               {state.customBlocks.length === 0 && <p className={s.emptyNote}>No custom steps yet. Create a model, text, math, HTTP, or cost block.</p>}
               <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.customBlocks.length >= 64} onClick={() => setCustomBlockEditor("new")}>+ Create custom block</button>
             </div>
-          </> : <>
+          </> : tab === "settings" ? <div className={s.settingsPanel}>
+              <p className={s.sidebarHint}>These settings apply to every pipeline run from this workspace.
+                Check blocks retry their fail edge this many times before the run stops with an error, so loops cannot run forever.</p>
+              <p className={s.sidebarHint}>Per-block behavior (models, prompts, variables, checks) stays in each block&apos;s Inspector, opened with the Inspector button above.</p>
+              <p className={s.sidebarHint}>Loops are now allowed in pipelines: wire a Check&apos;s fail edge back to an earlier block and the run retreads that path until the check passes or the retry budget is spent.</p>
+            </div> : <>
             <RunGoalsControls value={runMetrics.goals} onChange={runMetrics.setGoals} disabled={!!busy || !ready} />
             <button className={s.newChat} disabled={!!busy || !ready} onClick={createConversation}>+ New conversation</button>
             <input className={s.search} aria-label="Search conversations" placeholder="Search conversations..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -741,7 +781,15 @@ export function PipelineStudio() {
         </aside>
 
         <main className={s.main}>
-          {tab === "pipeline" ? <>
+          {tab === "settings" ? <>
+            <div className={s.pageToolbar}>
+              <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
+            </div>
+            <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPanel}`} aria-label="Global run settings">
+              {settingsFields}
+              <p className={s.sidebarHint}>Changes apply to the next run from this browser. Check retries can be raised or lowered between runs without touching any block.</p>
+            </fieldset>
+          </> : tab === "pipeline" ? <>
             <div className={s.pageToolbar}>
               {monitorChatPipeline
                 ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorChatPipeline.name}</h1></div>
@@ -799,18 +847,23 @@ export function PipelineStudio() {
           {error && <div className={s.error} role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}>&times;</button></div>}
         </main>
 
-        {inspectorOpen && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : "Conversation context"}>
-          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : "Context window"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
+        {inspectorOpen && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
+          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
-            {tab === "pipeline" ? <>
+            {tab === "settings" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
               {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
                 <span className={s.eyebrow}>{selectedNode.type.toUpperCase()} BLOCK</span>
                 <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>
-                {(selectedNode.type === "model" || selectedNode.type === "delegated" || (selectedNode.type === "custom" && selectedCustomBlock?.action.kind === "model")) && <Field label="Reasoning effort" hint={selectedNode.type === "delegated" ? "Applies to all team calls. Support varies by model; reasoning uses output tokens and can increase cost." : "Support varies by model and provider. Reasoning uses output tokens and can increase cost."}>
+                {(selectedNode.type === "model" || selectedNode.type === "agent" || selectedNode.type === "delegated" || (selectedNode.type === "custom" && selectedCustomBlock?.action.kind === "model")) && <Field label="Reasoning effort" hint={selectedNode.type === "delegated" ? "Applies to all team calls. Support varies by model; reasoning uses output tokens and can increase cost." : "Support varies by model and provider. Reasoning uses output tokens and can increase cost."}>
                   <select value={selectedNode.effort ?? ""} onChange={(e) => updateNode({ effort: (e.target.value || undefined) as PipelineNode["effort"] })}>
                     <option value="">Provider default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Xhigh</option><option value="max">Max</option>
                   </select>
                 </Field>}
+                {selectedNode.type === "agent" && <>
+                  <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
+                  <Field label="Instructions" hint="Optional. The block's input is always sent as the user message; the chosen model then decides which tools to call, if any."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task the agent should work on..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
+                  <Field label="Max model calls in block" hint={`The step budget for the whole block (1-${LIMITS.agentMaxSteps}). The final answer is itself one call, so tool use gets at most one less. Exceeding it fails the run with an explicit error.`}><input type="number" min={1} max={LIMITS.agentMaxSteps} value={selectedNode.maxSteps ?? DEFAULT_AGENT_STEPS} onChange={(e) => updateNode({ maxSteps: Math.max(1, Math.min(LIMITS.agentMaxSteps, Math.floor(Number(e.target.value)) || 1)) })} /></Field>
+                </>}
                 {selectedNode.type === "model" && <>
                   <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
                   <Field label="Instructions" hint="Previous block output is always sent as the user message."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
@@ -898,6 +951,28 @@ export function PipelineStudio() {
                   <Field label="Comparison"><select value={selectedNode.condition ?? "contains"} onChange={(e) => updateNode({ condition: e.target.value as PipelineNode["condition"] })}><option value="contains">Contains</option><option value="not-contains">Does not contain</option><option value="equals">Equals</option></select></Field>
                   <Field label="Literal text" hint="Case-sensitive. Matching output takes pass; otherwise fail. No invented confidence scores."><input value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
                 </>}
+                {selectedNode.type === "check" && (() => {
+                  const operator = selectedNode.checkOperator ?? "contains";
+                  const variableTarget = operator === "var-equal" || operator === "var-gt" || operator === "var-lt";
+                  return <>
+                    <Field label="Test" hint="Runs against the previous block's output. The fail edge re-runs an earlier block until the test passes or this block's retry budget is spent.">
+                      <select value={operator} onChange={(e) => updateNode({ checkOperator: e.target.value as PipelineNode["checkOperator"] })}>
+                        {Object.entries(CHECK_OPERATOR_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </Field>
+                    {operator !== "non-empty" && <Field label={checkTargetLabel(operator)} hint={variableTarget
+                      ? "Name of an existing variable; the comparison is variable against the incoming output."
+                      : "Case-sensitive. Matching output takes pass; otherwise fail."}><input value={selectedNode.value ?? ""} maxLength={variableTarget ? 64 : 2048} onChange={(e) => updateNode({ value: e.target.value })} /></Field>}
+                    <Field label="Max retries on fail" hint={`Optional per-block retry budget for the fail edge, instead of the workspace default (${state.maxCheckRetries}). Leave blank to use the Settings value.`}>
+                      <input type="number" min={1} max={LIMITS.checkRetries} value={selectedNode.checkRetries ?? ""} placeholder={`Settings default (${state.maxCheckRetries})`}
+                        onChange={(e) => {
+                          const text = e.target.value;
+                          updateNode({ checkRetries: text === "" ? undefined : Math.max(1, Math.min(LIMITS.checkRetries, Number(text) || 1)) });
+                        }} />
+                    </Field>
+                    {operator === "non-empty" && <p className={s.sidebarHint}>Non-empty passes when the previous output is not blank.</p>}
+                  </>;
+                })()}
                 {selectedNode.type === "variable" && <>
                   <Field label="Variable name" hint="Use letters, numbers, and underscores. Start with a letter or underscore."><input value={selectedNode.variable ?? ""} maxLength={64} onChange={(e) => updateNode({ variable: e.target.value })} /></Field>
                   <Field label="Value template"><textarea rows={4} value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
@@ -905,6 +980,14 @@ export function PipelineStudio() {
                 {selectedNode.type === "output" && <Field label="Output template (optional)" hint="Leave empty to return the previous value."><textarea rows={4} value={selectedNode.prompt ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => {
                   const nodes = state.graph.nodes.map((n) => { if (n.id !== selectedNode.id) return n; const next = { ...n }; if (e.target.value) next.prompt = e.target.value; else delete next.prompt; return next; }); changeGraph({ ...state.graph, nodes });
                 }} /></Field>}
+                {["model", "agent", "delegated", "custom"].includes(selectedNode.type) && <>
+                  <Field label="Save output as variables" hint={`Comma-separated names (letters, numbers, underscores; no input/value). This block's output is stored in each name so later blocks can use it as {{name}}. Later Set variable blocks can transform it further.`}>
+                    <input value={(selectedNode.outputVariables ?? []).join(", ")} maxLength={512} placeholder="e.g. draft, answer" onChange={(e) => updateNode({ outputVariables: parseVariableList(e.target.value) })} />
+                  </Field>
+                  <Field label="Variables used (notes)" hint="Optional reminder list of names this block reads with {{...}}; all current variables are always available to templates.">
+                    <input value={(selectedNode.readVariables ?? []).join(", ")} maxLength={512} placeholder="e.g. {{draft}}" onChange={(e) => updateNode({ readVariables: parseVariableList(e.target.value) })} />
+                  </Field>
+                </>}
                 {selectedNode.type === "custom" && (selectedCustomBlock
                   ? <div className={s.customInspector}>
                     <span className={s.customType}>{customBlockKind(selectedCustomBlock)}</span>
@@ -915,18 +998,18 @@ export function PipelineStudio() {
                   </div>
                   : <p className={s.emptyNote}>This custom block definition is missing. Restore it in the Custom blocks library before running the pipeline.</p>)}
                 {selectedNode.type === "start" && <p className={s.emptyNote}>The pipeline input enters here. Connect this block to a model or another block to begin.</p>}
-                {["model", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>.</p>}
+                {["model", "agent", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>. Blocks with saved output names store their output in those variables automatically.</p>}
                 <button className={s.dangerButton} onClick={() => { changeGraph({ nodes: state.graph.nodes.filter((n) => n.id !== selectedId), edges: state.graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId) }); setSelectedId(null); }}>Delete block</button>
               </fieldset> : <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>}
               {selectedOutput !== undefined && <div className={s.stepOutput}><div className={s.sectionTitle}>Step output</div><pre>{selectedOutput || "(empty)"}</pre></div>}
-              <div className={s.validation}><span className={s.sectionTitle}>Graph check</span>{graphErrors.length ? graphErrors.map((item) => <p key={item}>{item}</p>) : <p className={s.valid}>Connected and ready to run.</p>}<small>Only connected blocks execute. Conditions follow one branch. Loops are rejected.</small></div>
+              <div className={s.validation}><span className={s.sectionTitle}>Graph check</span>{graphErrors.length ? graphErrors.map((item) => <p key={item}>{item}</p>) : <p className={s.valid}>Connected and ready to run.</p>}<small>Only connected blocks execute. Conditions and Checks follow one branch. Check fail edges can loop back; retries are bounded by the Settings limit.</small></div>
             </> : conversation ? <>
               <fieldset disabled={!!busy} className={s.fieldset}>
                 <Field label="Conversation title"><input value={conversation.title} maxLength={100} onChange={(e) => updateConversation({ title: e.target.value })} /></Field>
                 <Field label="System prompt" hint="Sent at the start of each request in this conversation."><textarea value={conversation.system} maxLength={LIMITS.templateChars} rows={6} placeholder="How should the model respond?" onChange={(e) => updateConversation({ system: e.target.value })} /></Field>
                 <Field label="Recent messages to include" hint={`${Math.max(0, conversation.messages.length - conversation.historyLimit)} older messages excluded from the next request. Logs are kept.`}><input type="number" min={1} max={200} value={conversation.historyLimit} onChange={(e) => updateConversation({ historyLimit: Math.max(1, Math.min(200, Number(e.target.value) || 1)) })} /></Field>
               </fieldset>
-              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#f38ba8" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Delegated roles are generated at runtime, and each call's context is checked before it runs.` : "Includes your unsent draft."} Estimates are approximate; oversized context is blocked, not silently truncated.</small></div>
+              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#e5484d" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Delegated roles are generated at runtime, and each call's context is checked before it runs.` : "Includes your unsent draft."} Estimates are approximate; oversized context is blocked, not silently truncated.</small></div>
               <button className={s.ghostButton} onClick={() => setShowContext(!showContext)}>{showContext ? "Hide" : "Inspect"} request context</button>
               {showContext && <div className={s.contextPreview}>{chatUsesPipeline ? <>
                 {conversation.system.trim() && <details><summary>Conversation instructions</summary><pre>{conversation.system}</pre></details>}
@@ -934,11 +1017,6 @@ export function PipelineStudio() {
                 <details open><summary>Pipeline input &middot; ~{estimateTokens([{ role: "user", content: pipelineInput }]).toLocaleString()} tokens</summary><pre>{pipelineInput}</pre></details>
               </> : nextContext.map((m, i) => <details key={i}><summary>{m.role} &middot; ~{estimateTokens([m]).toLocaleString()} tokens</summary><pre>{m.content}</pre></details>)}{context.length === 0 && !draft && <p className={s.emptyNote}>No context yet.</p>}</div>}
             </> : <p className={s.emptyNote}>Create a conversation to configure its system prompt and inspect context.</p>}
-            <div className={s.settingsSection}>
-              <Field label="Response detail" hint="This mode changes instructions sent to model steps and direct chat."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
-              <Field label="Output token reservation" hint="Auto reserves up to 512 tokens for Minimal or 4096 for Detailed, clamped to estimated remaining context. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
-              {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
-            </div>
           </div>
         </aside>}
       </div>

@@ -9,6 +9,8 @@ This is a contributor map, not a product guide. For setup and user-facing behavi
 - `components/pipeline/PipelineCanvas.tsx` renders and edits the graph. Supporting UI is in neighboring components; pure graph and execution logic belongs in `lib/pipeline/`.
 - Chat can call a model directly or use a selected **saved** pipeline. A pipeline chat request formats the conversation into pipeline input; `components/pipeline/file-input.ts` extracts supported file text in the browser and puts it in the draft. Attachments are not uploaded until the user sends the message. `components/pipeline/ChatMessageList.tsx` isolates message-history rendering and output exports; orchestration remains in `PipelineStudio.tsx`.
 - `app/api/pipeline/route.ts` is the thin Node.js route. `lib/pipeline/http.ts` validates requests and handles model discovery, direct chat, and streamed pipeline execution. `lib/pipeline/runner.ts` executes the graph; provider/network adapters are in `lib/pipeline/provider.ts`.
+- Agent blocks run a bounded tool loop from `lib/pipeline/agent.ts` against workspace tools built by `lib/pipeline/tools.ts`. `lib/pipeline/http.ts` creates the workspace folder (`.pipeline-workspace` by default, `PIPELINE_WORKSPACE` override) and injects the tool set, so `index.ts` stays browser-safe.
+- Check blocks (`lib/pipeline/check.ts`) run deterministic tests and route pass/fail; they exist both as a legacy standalone node type and as a `CustomAction` kind `"check"` (`{ operator, value?, retries? }`). The fail edge may loop back, bounded by a per-block override (`node.checkRetries` / `action.retries`) falling back to the per-run `maxCheckRetries` request field, and the global execution caps. `validation.ts` no longer rejects cycles; the runner's caps plus the retry budget keep loops terminating. Custom check definitions make their node branch (pass/fail ports) in `validateGraphIssues`; when `customBlocks` is absent the port checks stay lenient. Block output variables (`outputVariables`) are written into the branch's variable map in `runner.ts`.
 - `components/pipeline/OutputExports.tsx` and `components/pipeline/file-export/` validate output specs and produce downloadable artifacts.
 
 ## Invariants to preserve
@@ -21,8 +23,8 @@ This is a contributor map, not a product guide. For setup and user-facing behavi
 
 ## Tests and checks
 
-- `npm test` runs `apps/web/scripts/pipeline-selftest.ts`. That file is the test runner/registry; domain suites are registered from neighboring `*-selftest.ts` files, while core API and runner coverage remains in the entry file.
-- `npm run test:browser` runs Playwright flows in `apps/web/tests/browser/`; these cover user-visible persistence, editor, chat, and file-input behavior.
+- `npm run pipeline:test` runs `scripts/pipeline-selftest.ts` in this directory. That file is the test runner/registry; domain suites are registered from neighboring `*-selftest.ts` files, while core API and runner coverage remains in the entry file.
+- `npm run test:browser` runs Playwright flows in `tests/browser/`; these cover user-visible persistence, editor, chat, and file-input behavior.
 - Before and after behavior changes, run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and (for UI changes) `npm run test:browser`. See the root README for the browser executable setup.
 - For a refactor, keep each extraction behavior-preserving and separately verifiable. Change one boundary at a time; do not combine structural cleanup with a feature change.
 

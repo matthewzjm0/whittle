@@ -66,6 +66,11 @@ export function estimateRunCost(
       add(node.modelId ? byId.get(node.modelId) : undefined, node.prompt ?? "", outputReserve);
       continue;
     }
+    if (node.type === "agent") {
+      // One seeded agent call per block; tool loop rounds are unknown pre-run and always add more.
+      add(node.modelId ? byId.get(node.modelId) : undefined, node.prompt ?? "", outputReserve);
+      continue;
+    }
     if (node.type === "custom") {
       const block = customBlocks.find((item) => item.id === node.customBlockId);
       if (block?.action.kind === "model") add(byId.get(block.action.modelId), block.action.prompt, outputReserve);

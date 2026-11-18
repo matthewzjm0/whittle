@@ -17,7 +17,7 @@ export type RunStats = {
 export function createRunStats(pipelineId: string, name: string, nodes: PipelineNode[], now: number, customBlocks: CustomBlockDefinition[] = []): RunStats {
   return { pipelineId, name, startedAt: now, status: "running", nodes: nodes.map((node) => ({
     id: node.id, label: node.label,
-    calls: node.type === "delegated" ? "delegated" : node.type === "model"
+    calls: node.type === "delegated" || node.type === "agent" ? "delegated" : node.type === "model"
       || (node.type === "custom" && customBlocks.find((block) => block.id === node.customBlockId)?.action.kind === "model") ? "model" : "local",
   })), executions: [] };
 }

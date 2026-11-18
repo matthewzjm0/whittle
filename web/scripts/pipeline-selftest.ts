@@ -29,6 +29,8 @@ import { registerPipelineGeneratorTests } from "./pipeline-generator-selftest";
 import { registerEstimateTests } from "./estimate-selftest";
 import { registerToolCallingTests } from "./tool-calling-selftest";
 import { registerToolsTests } from "./tools-selftest";
+import { registerAgentLoopTests } from "./agent-loop-selftest";
+import { registerCheckBlockTests } from "./check-block-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 
 const tests: Array<{ name: string; run: () => Promise<void> | void }> = [];
@@ -45,6 +47,8 @@ registerPipelineGeneratorTests(test);
 registerEstimateTests(test);
 registerToolCallingTests(test);
 registerToolsTests(test);
+registerAgentLoopTests(test);
+registerCheckBlockTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {
@@ -53,7 +57,7 @@ type TestConversation = {
 type TestStudioState = {
   version: number; models: StudioModel[]; customBlocks: CustomBlockDefinition[];
   pipelines: Array<{ id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean }>;
-  activePipelineId: string; graph: PipelineGraph; pipelineName: string; input: string; outputTokensMode: "auto" | "manual"; maxOutputTokens: number; responseMode: "minimal" | "detailed";
+  activePipelineId: string; graph: PipelineGraph; pipelineName: string; input: string; outputTokensMode: "auto" | "manual"; maxOutputTokens: number; responseMode: "minimal" | "detailed"; maxCheckRetries: number; providerTimeoutMs: number;
   conversations: TestConversation[]; activeConversationId: string | null;
 };
 type StudioStateApi = {
@@ -263,6 +267,23 @@ test("reasoning effort validates node types and survives workspace export and re
   assert.throws(() => restoreState(JSON.stringify(malformed)), /Invalid saved pipeline/);
 });
 
+test("provider timeout setting validates bounds and survives workspace save", () => {
+  const body = { ...pipelineBody(modelGraph()), timeoutMs: 300_000 };
+  assert.deepEqual(validateRequest(body), body);
+  for (const timeoutMs of [5_000, 700_000, "slow", null]) {
+    assert.throws(() => validateRequest({ ...body, timeoutMs: timeoutMs as never }), PipelineError);
+  }
+  const chat = { mode: "chat" as const, model, messages: [{ role: "user" as const, content: "hi" }], maxOutputTokens: 64, timeoutMs: 600_000 };
+  assert.deepEqual(validateRequest(chat), chat);
+  assert.throws(() => validateRequest({ ...chat, timeoutMs: 9_999 }), PipelineError);
+  const state = initialState();
+  state.models = [model];
+  state.providerTimeoutMs = 300_000;
+  assert.equal(restoreState(serializeState(state)).providerTimeoutMs, 300_000);
+  state.providerTimeoutMs = 5_000;
+  assert.equal(restoreState(serializeState(state)).providerTimeoutMs, LIMITS.providerTimeoutMs);
+});
+
 test("model and custom model nodes forward their own effort or undefined", async () => {
   const block = customBlock("reasoning", { kind: "model", modelId: model.id, prompt: "Think." });
   const graph = chain(node("s", "start"), node("m", "model", { modelId: model.id, effort: "xhigh" }),
@@ -313,7 +334,7 @@ test("custom task blocks save reusable instructions and must reference a configu
   assert.throws(() => restoreState(JSON.stringify(invalid)), /Invalid custom blocks/);
 });
 
-test("saved workspaces and exports exclude credentials but retain settings and logs", () => {
+test("saved workspaces retain model keys by user request; custom block keys stay excluded", () => {
   const state = initialState();
   state.models = [{ ...model, apiKey: "synthetic-private-key", outputTokenField: "max_completion_tokens" }];
   const conversation = newConversation(model.id);
@@ -321,12 +342,17 @@ test("saved workspaces and exports exclude credentials but retain settings and l
   state.conversations = [conversation];
   state.activeConversationId = conversation.id;
   const raw = serializeState(state);
-  assert.equal(raw.includes("synthetic-private-key"), false);
+  // Model API keys persist in the local workspace save per explicit user request; delete them by removing the model.
+  assert.equal(raw.includes("synthetic-private-key"), true);
   const restored = restoreState(raw);
+  assert.equal(restored.models[0].apiKey, "synthetic-private-key");
   assert.equal(restored.models[0].outputTokenField, "max_completion_tokens");
   assert.deepEqual(restored.conversations, state.conversations);
+  state.customBlocks = [{ id: "block-one", name: "Block", action: { kind: "http", method: "GET", url: "https://example.com/api" }, apiKey: "synthetic-block-key" }];
+  assert.equal(serializeState(state).includes("synthetic-block-key"), false);
+  // Invalid or oversized stored keys are dropped, not trusted.
   const modified = JSON.parse(raw);
-  modified.models[0].apiKey = "injected-key";
+  modified.models[0].apiKey = { stolen: "object" };
   assert.equal(restoreState(JSON.stringify(modified)).models[0].apiKey, undefined);
 });
 
@@ -369,9 +395,10 @@ test("graph validation exposes stable distinct codes without changing user-facin
   const state = initialState();
   state.pipelines[0].graph = connected;
   assert.deepEqual(restoreState(serializeState(state)).graph, connected);
+  // A self-loop is a structurally valid looping graph now: with no check gating it the run stops
+  // at the execution cap, and restore no longer throws for cycles.
   connected.edges.push({ id: "cycle", from: "m", to: "m", port: "out" });
-  assert.ok(validateGraphIssues(connected, []).some((issue) => issue.code === "cycle"));
-  assert.throws(() => restoreState(serializeState(state)), /Invalid saved pipelines/);
+  assert.deepEqual(restoreState(serializeState(state)).graph, structuredClone(connected));
 });
 
 test("model steps receive prior values and emit real usage, not estimated usage", async () => {
@@ -836,7 +863,7 @@ test("prototype-polluting and reserved variable names are rejected", () => {
   assert.equal((Object.prototype as Record<string, unknown>).polluted, undefined);
 });
 
-test("malformed graphs fail closed, including cycles in disconnected drafts", async () => {
+test("malformed graphs fail closed; looping drafts are no longer rejected", async () => {
   const invalid: unknown[] = [null, {}, { nodes: [], edges: [] }, { nodes: [null], edges: [] },
     { nodes: defaultGraph().nodes, edges: [null] }];
   for (const graph of invalid) assert.ok(validateGraph(graph).length);
@@ -847,14 +874,16 @@ test("malformed graphs fail closed, including cycles in disconnected drafts", as
     chain(node("s", "start"), node("m", "model", { modelId: "missing" }), node("o", "output")),
     chain(node("s", "start"), node("dead", "variable", { variable: "x" })),
   ];
-  const cycle = defaultGraph();
-  cycle.nodes.push(node("a", "variable"), node("b", "variable"));
-  cycle.edges.push({ id: "ab", from: "a", to: "b", port: "out" }, { id: "ba", from: "b", to: "a", port: "out" });
-  cases.push(cycle);
   for (const graph of cases) {
     assert.ok(validateGraph(graph, [model]).length);
     assert.equal(last(await collect(graph)).type, "error");
   }
+  const cycle = defaultGraph();
+  cycle.nodes.push(node("a", "variable"), node("b", "variable"));
+  cycle.edges.push({ id: "ab", from: "a", to: "b", port: "out" }, { id: "ba", from: "b", to: "a", port: "out" });
+  assert.deepEqual(validateGraph(cycle, [model]), []);
+  // Unreachable blocks never execute, so the disconnected loop does not even start.
+  assert.equal(last(await collect(cycle)).type, "complete");
 });
 
 test("one output port may fan out, but invalid ports, duplicate connections, incoming Start and outgoing Output are rejected", () => {
@@ -1338,6 +1367,9 @@ async function providerTests(): Promise<void> {
     } else if (incoming.url?.startsWith("/error")) {
       outgoing.writeHead(401);
       outgoing.end("private upstream body synthetic-key");
+    } else if (incoming.url?.startsWith("/rate")) {
+      outgoing.writeHead(429, { "Content-Type": "application/json" });
+      outgoing.end(JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day. Please try again in 43m12s." } }));
     } else if (incoming.url?.startsWith("/bad")) {
       outgoing.end(JSON.stringify({ choices: [{ message: { content: 7 } }] }));
     } else if (incoming.url?.startsWith("/chunked-large")) {
@@ -1439,6 +1471,9 @@ async function providerTests(): Promise<void> {
       for (const path of ["/redirect", "/error"]) {
         await assert.rejects(createComplete({ allowLoopback: true })(localModel(path), messages, 64, signal), { message: /^Model request failed \(HTTP \d{3}\)\.$/ });
       }
+    });
+    await runTest("provider rate-limit bodies surface only the allowlisted reason slug", async () => {
+      await assert.rejects(createComplete({ allowLoopback: true })(localModel("/rate"), messages, 64, signal), { message: "Model request failed (HTTP 429 free-per-day)." });
     });
     await runTest("invalid and oversized upstream completion responses are classified without exposing their bodies", async () => {
       for (const [path, reason] of [

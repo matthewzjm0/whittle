@@ -1,4 +1,4 @@
-# Pipeline Studio
+# Whittle
 
 A local-first, model-neutral pipeline builder and chat workspace for OpenAI-compatible LLMs. Design multi-step pipelines (model calls, delegated "team" blocks, conditions, variables, custom HTTP/model actions) on a canvas, save them, and run them — or plain one-on-one chat — with models you connect yourself.
 

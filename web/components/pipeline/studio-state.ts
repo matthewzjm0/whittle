@@ -1,4 +1,4 @@
-import { defaultGraph, LIMITS, validateCustomBlocks } from "../../lib/pipeline";
+import { defaultGraph, DEFAULT_CHECK_RETRIES, LIMITS, validateCustomBlocks } from "../../lib/pipeline";
 import { validateGraphIssues, validateModels } from "../../lib/pipeline/validation";
 import type { GraphValidationCode } from "../../lib/pipeline/validation";
 import type { CustomBlockDefinition } from "@/lib/pipeline";
@@ -29,6 +29,10 @@ export type StudioState = {
   outputTokensMode: "auto" | "manual";
   maxOutputTokens: number;
   responseMode: "minimal" | "detailed";
+  /** Global Check fail-edge retry budget, sent with every pipeline run. */
+  maxCheckRetries: number;
+  /** Per-request provider timeout override (ms); defaults to LIMITS.providerTimeoutMs. */
+  providerTimeoutMs: number;
   conversations: Conversation[];
   activeConversationId: string | null;
 };
@@ -46,7 +50,7 @@ function withoutApiKey<T extends { apiKey?: string }>(value: T): Omit<T, "apiKey
 
 export function initialState(): StudioState {
   const graph = defaultGraph();
-  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", conversations: [], activeConversationId: null };
+  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null };
 }
 
 export function newConversation(modelId = ""): Conversation {
@@ -74,11 +78,14 @@ export function serializeState(state: StudioState): string {
   return JSON.stringify({
     ...state,
     version: 3,
-    models: state.models.map(({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion }) => ({
+    // Model API keys are stored locally by user request so runs survive a reload.
+    // Custom block credentials stay memory-only.
+    models: state.models.map(({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion, apiKey }) => ({
       id, name, model, baseUrl, contextWindow,
       ...(outputTokenField ? { outputTokenField } : {}),
       ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
       ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
+      ...(apiKey ? { apiKey } : {}),
     })),
     customBlocks: state.customBlocks.map(withoutApiKey),
   });
@@ -87,7 +94,7 @@ export function serializeState(state: StudioState): string {
 export function restoreState(raw: string): StudioState {
   const parsed = JSON.parse(raw) as Omit<StudioState, "version" | "customBlocks"> & { version: number; customBlocks?: unknown };
   if (![1, 2, 3].includes(parsed.version) || !Array.isArray(parsed.models) || !Array.isArray(parsed.conversations)) throw new Error("Unsupported saved workspace.");
-  // Credentials are never restored, even if browser storage was manually modified.
+  // Model API keys may be stored locally by user choice; custom block credentials are still never restored.
   const models = parsed.models.map((rawModel) => {
     if (!rawModel || typeof rawModel !== "object") throw new Error("Invalid saved models.");
     const { id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion } = rawModel;
@@ -96,6 +103,7 @@ export function restoreState(raw: string): StudioState {
       ...(outputTokenField ? { outputTokenField } : {}),
       ...(typeof inputCostPerMillion === "number" ? { inputCostPerMillion } : {}),
       ...(typeof outputCostPerMillion === "number" ? { outputCostPerMillion } : {}),
+      ...(typeof rawModel.apiKey === "string" && rawModel.apiKey.length <= 4096 && /^[\x21-\x7e]*$/.test(rawModel.apiKey) ? { apiKey: rawModel.apiKey } : {}),
     };
   });
   validateModels(models);
@@ -116,22 +124,27 @@ export function restoreState(raw: string): StudioState {
   if (referencedModelIds.some((modelId) => !models.some((model) => model.id === modelId))) throw new Error("Invalid custom blocks.");
   const validGraph = (graph: PipelineGraph) => {
     if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges) || graph.nodes.length > 64 || graph.edges.length > 128
-    || !graph.nodes.every((n) => n && typeof n.id === "string" && ["start", "model", "delegated", "condition", "variable", "output", "custom"].includes(n.type)
+    || !graph.nodes.every((n) => n && typeof n.id === "string" && ["start", "model", "agent", "delegated", "condition", "check", "variable", "output", "custom"].includes(n.type)
       && typeof n.label === "string" && Number.isFinite(n.x) && Number.isFinite(n.y) && Math.abs(n.x) <= 100_000 && Math.abs(n.y) <= 100_000
-       && [n.prompt, n.value, n.modelId, n.validatorModelId, n.variable, n.customBlockId].every((value) => value === undefined || typeof value === "string")
+       && [n.prompt, n.value, n.modelId, n.validatorModelId, n.variable, n.customBlockId, n.checkOperator].every((value) => value === undefined || typeof value === "string")
       && (n.workerModelIds === undefined || Array.isArray(n.workerModelIds) && n.workerModelIds.every((value) => typeof value === "string"))
       && (n.leaderPool === undefined || Array.isArray(n.leaderPool) && n.leaderPool.every((value) => typeof value === "string"))
       && (n.workerPool === undefined || Array.isArray(n.workerPool) && n.workerPool.every((value) => typeof value === "string"))
+      && (n.outputVariables === undefined || Array.isArray(n.outputVariables) && n.outputVariables.every((value) => typeof value === "string"))
+      && (n.readVariables === undefined || Array.isArray(n.readVariables) && n.readVariables.every((value) => typeof value === "string"))
+      && (n.checkRetries === undefined || typeof n.checkRetries === "number")
       && (n.leaderAuto === undefined || ["cheap", "value", "performance"].includes(n.leaderAuto))
       && (n.workerAuto === undefined || ["cheap", "value", "performance"].includes(n.workerAuto))
       && (n.maxWorkers === undefined || typeof n.maxWorkers === "number")
+      && (n.maxSteps === undefined || typeof n.maxSteps === "number")
       && (n.condition === undefined || ["contains", "not-contains", "equals"].includes(n.condition)))
     || !graph.edges.every((e) => e && typeof e.id === "string" && typeof e.from === "string" && typeof e.to === "string" && ["out", "pass", "fail"].includes(e.port))) return false;
     return !((!graph.nodes.length && graph.edges.length) || (graph.nodes.length && validateGraphIssues(graph, models, customBlocks).some((issue) => !draftErrors.has(issue.code))));
   };
   const draftErrors = new Set<GraphValidationCode>([
-    "start-count", "unfinished-path", "model-missing", "leader-missing", "leader-pool",
-    "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete",
+    "start-count", "unfinished-path", "model-missing", "agent-missing", "leader-missing", "leader-pool",
+    "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete", "check-incomplete",
+    "custom-config",
   ]);
   const pipelines = parsed.version === 1
     ? [{ id: "pipeline-migrated", name: parsed.pipelineName || "Untitled pipeline", graph: parsed.graph, input: parsed.input || "" }]
@@ -161,6 +174,10 @@ export function restoreState(raw: string): StudioState {
     outputTokensMode: parsed.outputTokensMode === "manual" ? "manual" : "auto",
     maxOutputTokens: Number.isInteger(parsed.maxOutputTokens) && parsed.maxOutputTokens > 0 && parsed.maxOutputTokens <= 32768 ? parsed.maxOutputTokens : 2048,
     responseMode: parsed.responseMode === "detailed" ? "detailed" : "minimal",
+    maxCheckRetries: Number.isInteger(parsed.maxCheckRetries) && parsed.maxCheckRetries >= 1 && parsed.maxCheckRetries <= LIMITS.checkRetries
+      ? parsed.maxCheckRetries : DEFAULT_CHECK_RETRIES,
+    providerTimeoutMs: Number.isInteger(parsed.providerTimeoutMs) && parsed.providerTimeoutMs >= 10_000 && parsed.providerTimeoutMs <= LIMITS.providerTimeoutMaxMs
+      ? parsed.providerTimeoutMs : LIMITS.providerTimeoutMs,
     activeConversationId: conversations.some((c) => c.id === parsed.activeConversationId) ? parsed.activeConversationId : conversations[0]?.id ?? null,
   };
 }

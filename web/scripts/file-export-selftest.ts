@@ -6,6 +6,7 @@ import type { OutputFormat } from "../components/pipeline/file-export/model";
 import { checkSecrets, safeCell } from "../components/pipeline/file-export/safety";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 import { suggestOutputFormat } from "../components/pipeline/format-selection";
+import { extractHtmlDocument } from "../components/pipeline/html-preview";
 
 export function registerFileExportTests(test: (name: string, run: () => void | Promise<void>) => void) {
   test("every output format creates a bounded offline file without executing source text", async () => {
@@ -112,7 +113,7 @@ export function registerFileExportTests(test: (name: string, run: () => void | P
     }
   });
 
-  test("automatic export format uses structured kind or markdown layout and defaults prose to DOCX", () => {
+  test("automatic export format uses structured kind, markdown layout, and keeps prose plain", () => {
     assert.equal(suggestOutputFormat('{"exportVersion":1,"kind":"document","blocks":[{"type":"paragraph","text":"x"}]}'), "docx");
     assert.equal(suggestOutputFormat('{"exportVersion":1,"kind":"slides","slides":[{"title":"Slide","blocks":[]}]}'), "pptx");
     assert.equal(suggestOutputFormat('{"exportVersion":1,"kind":"sheets","sheets":[{"name":"Data","rows":[[1]]}]}'), "xlsx");
@@ -120,7 +121,21 @@ export function registerFileExportTests(test: (name: string, run: () => void | P
     assert.equal(suggestOutputFormat("# One\n\nText\n\n# Two\n\nMore"), "pptx");
     assert.equal(suggestOutputFormat("| A |\n| --- |\n| x |"), "csv");
     assert.equal(suggestOutputFormat("| A |\n| --- |\n| x |\n\n| B |\n| --- |\n| y |"), "xlsx");
-    assert.equal(suggestOutputFormat("A plain answer."), "docx");
+    assert.equal(suggestOutputFormat("A plain answer."), "txt");
+    assert.equal(suggestOutputFormat("## BUILT BY WORKER 1\n\n- an item"), "md");
+    assert.equal(suggestOutputFormat("# Title\n\nSome prose."), "md");
+    assert.equal(suggestOutputFormat("Step one.\n\n```js\nconst x = 1;\n```"), "md");
+    assert.equal(suggestOutputFormat("```html\n<!doctype html><html><body><script>1</script></body></html>\n```"), "html");
+    assert.equal(suggestOutputFormat("<!doctype html><html><body><h1>Vault</h1></body></html>"), "html");
+    assert.equal(suggestOutputFormat("<html>\n<body><p>hi</p></body>\n</html>"), "html");
+    assert.equal(suggestOutputFormat("Prose mentions `<html>` in inline code only."), "txt");
     assert.throws(() => suggestOutputFormat('{"exportVersion":2,"kind":"document","blocks":[]}'), /export specification/i);
+  });
+
+  test("HTML extraction finds a full document or a fenced html block and wraps fragments", () => {
+    const doc = "<!doctype html><html><body><h1>Vault</h1><script>0</script></body></html>";
+    assert.equal(extractHtmlDocument(doc), doc);
+    assert.equal(extractHtmlDocument(`Here is your game:\n\n\`\`\`html\n<script>alert(1)</script>\n\`\`\`\nEnjoy!`), '<!doctype html><html><head><meta charset="utf-8"><title>Whittle output</title></head><body><script>alert(1)</script></body></html>');
+    assert.equal(extractHtmlDocument("no html here"), null);
   });
 }

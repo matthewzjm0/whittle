@@ -16,7 +16,18 @@ async function withWorkspace(run: (root: string, outside: string) => Promise<voi
   const outside = path.join(base, "outside");
   mkdirSync(root);
   mkdirSync(outside);
-  try { await run(root, outside); } finally { rmSync(base, { recursive: true, force: true }); }
+  try { await run(root, outside); } finally { await removeTempDirectory(base); }
+}
+
+// Killed run_command children keep their workspace cwd open for a moment on Windows; retry briefly.
+async function removeTempDirectory(base: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { rmSync(base, { recursive: true, force: true }); return; }
+    catch (error) {
+      if (attempt >= 10) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
 }
 
 export function registerToolsTests(test: (name: string, run: () => void | Promise<void>) => void) {

@@ -1,8 +1,29 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import type { Complete, CustomHttp, ModelChoice, ModelConnection } from "./types";
-import { completeOpenAI, discoverOpenAIModels, executeCustomHttp } from "./provider";
+import { completeOpenAI, createComplete, discoverOpenAIModels, executeCustomHttp } from "./provider";
 import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
+import { createWorkspaceTools } from "./tools";
 import { runPipeline } from "./runner";
 import { validateCompletion, validateRequest } from "./validation";
+import type { AgentTools } from "./types";
+
+/**
+ * The agent workspace: the single folder the agent tools may read and write. Controlled by
+ * PIPELINE_WORKSPACE; it defaults to ".pipeline-workspace" beside the server's start directory
+ * and is created on demand. Creation failure leaves agent tools unavailable (runs without agent
+ * blocks still work); an Agent block that runs without them stops with an explicit error.
+ */
+async function workspaceTools(): Promise<AgentTools | undefined> {
+  const configured = process.env.PIPELINE_WORKSPACE;
+  const root = path.resolve(/*turbopackIgnore: true*/ process.cwd(), configured === undefined || configured.trim() === "" ? ".pipeline-workspace" : configured);
+  try {
+    await fs.mkdir(root, { recursive: true });
+    return await createWorkspaceTools({ root });
+  } catch {
+    return undefined;
+  }
+}
 
 export function validateSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
@@ -69,13 +90,15 @@ export async function handlePipelineRequest(
     validateSameOrigin(request);
     checkAbort(request.signal);
     const body = validateRequest(await readBody(request));
+    // A client-requested timeout override gets a dedicated adapter; injected test adapters pass through untouched.
+    const requestComplete: Complete = body.mode !== "models" && body.timeoutMs !== undefined ? createComplete({ timeoutMs: body.timeoutMs }) : complete;
     if (body.mode === "models") {
       const models = await discover(body.connection, request.signal);
       checkAbort(request.signal);
       return Response.json({ models }, { headers });
     }
     if (body.mode === "chat") {
-      const result = await complete(body.model, body.messages, body.maxOutputTokens, request.signal);
+      const result = await requestComplete(body.model, body.messages, body.maxOutputTokens, request.signal);
       checkAbort(request.signal);
       return Response.json(validateCompletion(result), { headers });
     }
@@ -83,7 +106,8 @@ export async function handlePipelineRequest(
     const abort = () => controller.abort();
     request.signal.addEventListener("abort", abort, { once: true });
     if (request.signal.aborted) abort();
-    const iterator = runPipeline({ ...body, complete, customHttp, signal: controller.signal });
+    const agentTools = await workspaceTools();
+    const iterator = runPipeline({ ...body, complete: requestComplete, customHttp, ...(agentTools ? { agentTools } : {}), signal: controller.signal });
     const encoder = new TextEncoder();
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({

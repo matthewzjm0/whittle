@@ -2,9 +2,11 @@
 export type {
   StudioModel, ModelConnection, ModelChoice, Message, PipelineNode, PipelineEdge, PipelineGraph, PipelineEvent,
   TokenUsage, CompletionResult, Complete, PipelineRequest, CustomAction, CustomBlockDefinition, CustomHttpRequest, CustomHttp,
-  DelegationAuto, ReasoningEffort, ToolCall, ToolSpec,
+  DelegationAuto, ReasoningEffort, ToolCall, ToolSpec, AgentTools,
 } from "./types";
-export { DEFAULT_DELEGATED_WORKERS, LIMITS } from "./limits";
+export { DEFAULT_DELEGATED_WORKERS, DEFAULT_AGENT_STEPS, DEFAULT_CHECK_RETRIES, LIMITS } from "./limits";
+export { CHECK_OPERATOR_LABELS, checkTargetLabel, evaluateCheck } from "./check";
+export type { CheckOperator } from "./check";
 export { estimateTokens, validateCustomBlocks, validateGraph } from "./validation";
 export { defaultGraph, runPipeline, renderTemplate } from "./runner";
 export { AUTO_STRATEGIES, AUTO_STRATEGY_LABELS, formatTokenCost, isDelegationAuto, modelTokenCost, resolveAutoModel, resolveDelegatedModels } from "./delegation";

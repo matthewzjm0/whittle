@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Pipeline Studio",
+  title: "Whittle",
   description: "Build AI pipelines, run connected models, and export their results.",
 };
 
