@@ -63,6 +63,7 @@ const errors = {
   customTimeout: [504, "Custom API request timed out."],
   math: [400, "Arithmetic action requires a finite number and a non-zero divisor."],
   check: [400, "A Check block failed on every retry. Adjust the check, its retry limit, or the wiring it loops over."],
+  join: [400, "A joined block never received all of its branch inputs; every incoming branch must be able to run."],
   delegation: [502, "The coordinator returned an invalid worker plan after one retry."],
   agent: [502, "The agent did not produce a final answer within its step budget."],
   agentProvider: [502, "Agent tools are not available on this server."],

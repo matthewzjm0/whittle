@@ -4,6 +4,7 @@ import type {
 import { checkAbort, DEFAULT_AGENT_STEPS, DEFAULT_CHECK_RETRIES, LIMITS, PipelineError, safeError } from "./limits";
 import { assertContext, validateCompletion, validateRequest } from "./validation";
 import { resolveDelegatedModels } from "./delegation";
+import { backEdges } from "./reach";
 import { runAgentLoop } from "./agent";
 import { evaluateCheck } from "./check";
 
@@ -193,6 +194,39 @@ async function runDelegatedBlock(options: {
   return { output, completions: [...plannerResults, ...workerResults, synthesis, validation] };
 }
 
+type Branch = {
+  nodeId: string;
+  branchId: string;
+  value: string;
+  variables: Map<string, string>;
+  /** Label of the block whose output this branch carries; names the sections of joined inputs. */
+  fromLabel: string;
+  /** Arriving over a cycle edge: execute immediately instead of waiting at the fan-in join. */
+  viaBackEdge?: boolean;
+  /** Drained terminal arrival: skip join buffering so late Output merges still run. */
+  forceJoin?: boolean;
+};
+
+type JoinArrival = { branchId: string; parent: string; label: string; value: string; variables: Map<string, string> };
+
+/** The branch a given branchId split from: its id without the last ".N" hop (itself when none). */
+function parentOf(branchId: string): string {
+  const dot = branchId.lastIndexOf(".");
+  return dot === -1 ? branchId : branchId.slice(0, dot);
+}
+
+/** Labeled per-branch sections in the documented `Branch <id> (<label>):` join/output format. */
+function joinedSections(arrivals: JoinArrival[]): string {
+  const sections = arrivals.map((arrival) => `Branch ${arrival.branchId} (${arrival.label}):\n${arrival.value}`);
+  return sections.length === 1 ? arrivals[0]!.value : sections.join("\n\n");
+}
+
+function mergedVariablesOf(arrivals: JoinArrival[]): Map<string, string> {
+  const merged = new Map<string, string>();
+  for (const arrival of arrivals) for (const [name, item] of arrival.variables) merged.set(name, item);
+  return merged;
+}
+
 export async function* runPipeline(options: {
   graph: PipelineGraph;
   models: StudioModel[];
@@ -219,11 +253,20 @@ export async function* runPipeline(options: {
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
     const configured = new Map(models.map((model) => [model.id, model]));
     const configuredBlocks = new Map(customBlocks.map((block) => [block.id, block]));
-    const outgoing = new Map<string, Map<string, string[]>>();
+    const outgoing = new Map<string, Map<string, Array<{ edgeId: string; to: string }>>>();
     for (const edge of graph.edges) {
-      const ports = outgoing.get(edge.from) ?? new Map<string, string[]>();
-      ports.set(edge.port, [...(ports.get(edge.port) ?? []), edge.to]);
+      const ports = outgoing.get(edge.from) ?? new Map<string, Array<{ edgeId: string; to: string }>>();
+      ports.set(edge.port, [...(ports.get(edge.port) ?? []), { edgeId: edge.id, to: edge.to }]);
       outgoing.set(edge.from, ports);
+    }
+    // Fan-in join: a block with more than one incoming edge that is not a cycle edge waits for
+    // all of its incoming branches and runs once with their labeled sections merged. Cycle edges
+    // are excluded so retry loops keep executing solo on every pass.
+    const loops = backEdges(graph);
+    const joinCounts = new Map<string, number>();
+    for (const edge of graph.edges) {
+      if (loops.has(edge.id)) continue;
+      joinCounts.set(edge.to, (joinCounts.get(edge.to) ?? 0) + 1);
     }
     let totalUsage: TokenUsage | undefined;
     let usageKnown = true;
@@ -231,21 +274,64 @@ export async function* runPipeline(options: {
     let totalCost = 0;
     let costKnown = true;
     const startId = graph.nodes.find((node) => node.type === "start")!.id;
-    const branches = [{ nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>() }];
+    const branches: Branch[] = [{
+      nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>(), fromLabel: "Start",
+    }];
+    const joins = new Map<string, JoinArrival[]>();
     const checkFailures = new Map<string, number>();
     const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = [];
     let terminalOutputChars = 0;
     let executions = 0;
-    while (branches.length) {
+    while (branches.length || joins.size) {
       checkAbort(signal);
+      if (!branches.length) {
+        // Drain pass for joins still waiting when every branch has finished. A non-Output join
+        // means the graph cannot deliver all of its inputs: refuse instead of silently merging.
+        // Output joins drain their buffered arrivals as forced branches, preserving the old
+        // lenient terminal aggregation for condition-split runs.
+        for (const [joinNodeId, arrivals] of joins) {
+          const joinNode = nodes.get(joinNodeId)!;
+          if (joinNode.type !== "output") {
+            nodeId = joinNodeId;
+            throw new PipelineError("join");
+          }
+          joins.delete(joinNodeId);
+          branches.push({
+            nodeId: joinNodeId,
+            branchId: arrivals.at(-1)!.branchId,
+            value: joinedSections(arrivals),
+            variables: mergedVariablesOf(arrivals),
+            fromLabel: arrivals.at(-1)!.label,
+            forceJoin: true,
+          });
+        }
+      }
       if (++executions > LIMITS.executionSteps) throw new PipelineError("fanout");
       const branch = branches.pop()!;
       nodeId = branch.nodeId;
       const node = nodes.get(nodeId)!;
+      let value = branch.value;
+      let variables = branch.variables;
+      const joinCount = joinCounts.get(nodeId) ?? 0;
+      if (joinCount > 1 && !branch.forceJoin && !branch.viaBackEdge) {
+        const buffer = joins.get(nodeId) ?? [];
+        buffer.push({
+          branchId: branch.branchId, parent: parentOf(branch.branchId),
+          label: branch.fromLabel, value, variables,
+        });
+        joins.set(nodeId, buffer);
+        // Ready when every expected branch has arrived, or immediately once arrivals from two
+        // different parents mix in (a loop re-entry or diverged lineage: the count can no longer
+        // complete, so run with what is here). Absorbed arrivals emit nothing and spawn nothing.
+        const ready = buffer.length >= joinCount
+          || (buffer.length >= 2 && new Set(buffer.map((item) => item.parent)).size >= 2);
+        if (!ready) continue;
+        value = joinedSections(buffer);
+        variables = mergedVariablesOf(buffer);
+        joins.delete(nodeId);
+      }
       yield { type: "node-start", nodeId };
       checkAbort(signal);
-      let value = branch.value;
-      const variables = branch.variables;
       let port = "out";
       let nodeUsage: TokenUsage | undefined;
       let nodeUsageKnown = true;
@@ -390,12 +476,16 @@ export async function* runPipeline(options: {
       const targets = outgoing.get(nodeId)?.get(port);
       if (!targets?.length) throw new PipelineError("graph");
       if (branches.length + targets.length > LIMITS.executionBranches) throw new PipelineError("fanout");
+      const fromLabel = node.label || node.type;
       for (let index = targets.length - 1; index >= 0; index--) {
+        const target = targets[index]!;
         branches.push({
-          nodeId: targets[index],
+          nodeId: target.to,
           branchId: targets.length > 1 ? `${branch.branchId}.${index + 1}` : branch.branchId,
           value,
           variables: targets.length > 1 ? new Map(variables) : variables,
+          fromLabel,
+          ...(loops.has(target.edgeId) ? { viaBackEdge: true } : {}),
         });
       }
     }

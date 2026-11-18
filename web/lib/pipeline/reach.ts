@@ -18,6 +18,44 @@ export function reachableNodes(graph: PipelineGraph): PipelineNode[] {
   return graph.nodes.filter((node) => reachable.has(node.id));
 }
 
+/**
+ * Edge ids that close a cycle relative to a depth-first walk from Start: the target is still on
+ * the walk's stack (or is the source itself). These are the loop edges. They are excluded from
+ * fan-in join counting and run solo when they arrive, so retry loops keep working; forward edges
+ * inside a loop body stay counted, which is what lets a loop rejoin its workers every pass.
+ */
+export function backEdges(graph: PipelineGraph): Set<string> {
+  const outgoing = new Map<string, Array<{ id: string; to: string }>>();
+  for (const edge of graph.edges) outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), { id: edge.id, to: edge.to }]);
+  const WHITE = 0;
+  const GRAY = 1;
+  const BLACK = 2;
+  const color = new Map<string, number>();
+  const back = new Set<string>();
+  for (const root of graph.nodes) {
+    if ((color.get(root.id) ?? WHITE) !== WHITE) continue;
+    color.set(root.id, GRAY);
+    const stack: Array<{ id: string; index: number }> = [{ id: root.id, index: 0 }];
+    while (stack.length) {
+      const frame = stack[stack.length - 1]!;
+      const edges = outgoing.get(frame.id) ?? [];
+      if (frame.index >= edges.length) {
+        color.set(frame.id, BLACK);
+        stack.pop();
+        continue;
+      }
+      const edge = edges[frame.index++]!;
+      const target = color.get(edge.to) ?? WHITE;
+      if (target === GRAY) back.add(edge.id);
+      else if (target === WHITE) {
+        color.set(edge.to, GRAY);
+        stack.push({ id: edge.to, index: 0 });
+      }
+    }
+  }
+  return back;
+}
+
 export type ModelCall = { node: PipelineNode; modelId: string; prompt: string; role: string };
 
 /** Model calls the UI can predict from the graph. Delegated workers are listed per configured model, not per runtime plan. */

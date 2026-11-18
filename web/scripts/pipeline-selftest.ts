@@ -826,6 +826,133 @@ test("contains, not-contains and equals are case-sensitive literal text checks",
   assert.equal(last(await collect(branchGraph("contains", "{{input}}"))).output, "failed");
 });
 
+test("fan-in joins run a block once with every branch's labeled section merged", async () => {
+  const graph: PipelineGraph = {
+    nodes: [
+      node("s", "start"), node("coord", "model", { modelId: model.id, prompt: "plan" }),
+      node("w1", "model", { modelId: model.id, prompt: "worker one" }),
+      node("w2", "model", { modelId: model.id, prompt: "worker two" }),
+      node("w3", "model", { modelId: model.id, prompt: "worker three" }),
+      node("asm", "model", { modelId: model.id, prompt: "assemble" }),
+      node("o", "output", { label: "Game" }),
+    ],
+    edges: [
+      { id: "s-coord", from: "s", to: "coord", port: "out" },
+      { id: "coord-w1", from: "coord", to: "w1", port: "out" },
+      { id: "coord-w2", from: "coord", to: "w2", port: "out" },
+      { id: "coord-w3", from: "coord", to: "w3", port: "out" },
+      { id: "w1-asm", from: "w1", to: "asm", port: "out" },
+      { id: "w2-asm", from: "w2", to: "asm", port: "out" },
+      { id: "w3-asm", from: "w3", to: "asm", port: "out" },
+      { id: "asm-o", from: "asm", to: "o", port: "out" },
+    ],
+  };
+  assert.deepEqual(validateGraph(graph, [model]), []);
+  const inputs: string[] = [];
+  let calls = 0;
+  const events = await collect(graph, async (_, context) => {
+    calls++;
+    inputs.push(context.at(-1)!.content);
+    return { text: `part ${calls}`, usage: { input: 1, output: 1 } };
+  });
+  assert.equal(calls, 5); // coordinator + three workers + exactly one assembler call
+  assert.equal(events.filter((event) => event.type === "node-start" && event.nodeId === "asm").length, 1);
+  assert.deepEqual(events.filter((event) => event.type === "node-start").map((event) => event.nodeId),
+    ["s", "coord", "w1", "w2", "w3", "asm", "o"]);
+  assert.equal(inputs.at(-1), [
+    "Branch 1.1 (w1):\npart 2",
+    "Branch 1.2 (w2):\npart 3",
+    "Branch 1.3 (w3):\npart 4",
+  ].join("\n\n"));
+  assert.equal(last(events).output, "part 5");
+});
+
+test("cycle edges are excluded from joins so retry loops keep running solo", async () => {
+  const graph: PipelineGraph = {
+    nodes: [node("s", "start"), node("m", "model", { modelId: model.id }), node("c", "check", { checkOperator: "equals", value: "yes" }), node("o", "output")],
+    edges: [
+      { id: "e1", from: "s", to: "m", port: "out" },
+      { id: "e2", from: "m", to: "c", port: "out" },
+      { id: "e3", from: "c", to: "o", port: "pass" },
+      { id: "e4", from: "c", to: "m", port: "fail" },
+    ],
+  };
+  let calls = 0;
+  const events = await collect(graph, async () => ({ text: ++calls % 3 === 0 ? "yes" : "no", usage: { input: 1, output: 1 } }));
+  assert.equal(calls, 3);
+  // The fail edge back into m must not make m wait on a join: it runs once per pass.
+  assert.equal(events.filter((event) => event.type === "node-start" && event.nodeId === "m").length, 3);
+  assert.equal(last(events).output, "yes");
+  assert.equal(events.some((event) => event.type === "error"), false);
+});
+
+test("an incomplete non-output join stops the run with an explicit join error", async () => {
+  const graph: PipelineGraph = {
+    nodes: [
+      node("s", "start"), node("m", "model", { modelId: model.id }),
+      node("a", "model", { modelId: model.id }), node("c", "condition", { condition: "contains", value: "ee" }),
+      node("asm", "model", { modelId: model.id }),
+      node("o1", "output", { label: "Merged" }), node("o2", "output", { label: "Side" }),
+    ],
+    edges: [
+      { id: "s-m", from: "s", to: "m", port: "out" },
+      { id: "m-a", from: "m", to: "a", port: "out" },
+      { id: "m-c", from: "m", to: "c", port: "out" },
+      { id: "a-asm", from: "a", to: "asm", port: "out" },
+      { id: "c-pass", from: "c", to: "asm", port: "pass" },
+      { id: "c-fail", from: "c", to: "o2", port: "fail" },
+      { id: "asm-o", from: "asm", to: "o1", port: "out" },
+    ],
+  };
+  assert.deepEqual(validateGraph(graph, [model]), []);
+  // When the condition routes away, the assembler's second input never arrives: refuse to run.
+  let calls = 0;
+  const diverged = await collect(graph, async () => ({ text: ++calls === 1 ? "plain" : "alpha", usage: { input: 1, output: 1 } }));
+  assert.equal(last(diverged).type, "error");
+  assert.match(last(diverged).error!, /joined block never received all of its branch inputs/);
+  assert.equal(diverged.some((event) => event.type === "complete"), false);
+  // When the condition routes through, both inputs arrive and the assembler runs once, merged.
+  calls = 0;
+  const inputs: string[] = [];
+  const joined = await collect(graph, async (_, context) => {
+    calls++;
+    inputs.push(context.at(-1)!.content);
+    return { text: calls === 1 ? "agree" : calls === 2 ? "alpha" : "final", usage: { input: 1, output: 1 } };
+  });
+  assert.equal(calls, 3);
+  assert.equal(inputs.at(-1), "Branch 1.1 (a):\nalpha\n\nBranch 1.2 (c):\nagree");
+  assert.equal(last(joined).output, "final");
+});
+
+test("incomplete output joins drain buffered arrivals and merged runs stay single-terminal", async () => {
+  const graph: PipelineGraph = {
+    nodes: [
+      node("s", "start"), node("m", "model", { modelId: model.id }),
+      node("a", "model", { modelId: model.id }), node("c", "condition", { condition: "contains", value: "ee" }),
+      node("out1", "output", { label: "Merged" }), node("out2", "output", { label: "Side" }),
+    ],
+    edges: [
+      { id: "s-m", from: "s", to: "m", port: "out" },
+      { id: "m-a", from: "m", to: "a", port: "out" },
+      { id: "m-c", from: "m", to: "c", port: "out" },
+      { id: "a-out", from: "a", to: "out1", port: "out" },
+      { id: "c-pass", from: "c", to: "out1", port: "pass" },
+      { id: "c-fail", from: "c", to: "out2", port: "fail" },
+    ],
+  };
+  assert.deepEqual(validateGraph(graph, [model]), []);
+  // Diverged run: the Output join drains its one buffered arrival with no invented section header.
+  let calls = 0;
+  const diverged = await collect(graph, async () => ({ text: ++calls === 1 ? "plain" : "alpha", usage: { input: 1, output: 1 } }));
+  assert.equal(last(diverged).type, "complete");
+  assert.equal(last(diverged).output, "Branch 1.2 (Side):\nplain\n\nBranch 1.1 (Merged):\nalpha");
+  // Completed join: the Output runs once over the merged sections instead of once per arrival.
+  calls = 0;
+  const joined = await collect(graph, async () => ({ text: ++calls === 1 ? "agree" : "alpha", usage: { input: 1, output: 1 } }));
+  assert.equal(last(joined).type, "complete");
+  assert.equal(last(joined).output, "Branch 1.1 (a):\nalpha\n\nBranch 1.2 (c):\nagree");
+});
+
 test("variables capture or assign templates and model prompts can reference them", async () => {
   const graph = chain(node("s", "start"), node("v", "variable", { variable: "saved" }),
     node("assign", "variable", { variable: "joined", value: "{{input}}/{{ value }}/{{saved}}" }),
@@ -942,7 +1069,7 @@ test("fan-out runs shared upstream work once, executes each branch, and collects
   });
 });
 
-test("fan-out execution is bounded against explosive graph paths", async () => {
+test("joins collapse explosive reconvergence into single runs, and ungated loops still hit the cap", async () => {
   const layers = Array.from({ length: 10 }, (_, layer) => [
     node(`v${layer}a`, "variable", { variable: "branch", value: "{{value}}" }),
     node(`v${layer}b`, "variable", { variable: "branch", value: "{{value}}" }),
@@ -960,8 +1087,29 @@ test("fan-out execution is bounded against explosive graph paths", async () => {
   for (const source of layers.at(-1)!) edges.push({ id: `${source.id}-output`, from: source.id, to: "o", port: "out" });
   const graph = { nodes, edges };
   assert.deepEqual(validateGraph(graph), []);
+  // Every reconvergence joins its two arrivals and runs once, so the 2^10 path explosion
+  // collapses into single runs instead of exhausting the execution cap.
   const events = await collect(graph, async () => { throw new Error("No model calls expected"); });
-  assert.match(last(events).error!, /branching exceeded the per-run execution/);
+  assert.equal(last(events).type, "complete");
+  // Every reconvergence joins its two arrivals and runs once: 45 events total, each block
+  // started exactly once, instead of the 2^10 re-execution explosion the old runner produced.
+  const starts = new Map<string, number>();
+  for (const event of events) if (event.type === "node-start") starts.set(event.nodeId!, (starts.get(event.nodeId!) ?? 0) + 1);
+  assert.equal(starts.get("v9a"), 1);
+  assert.equal(starts.get("o"), 1);
+  assert.ok(events.length < 100);
+  // Without joins to collapse it, an ungated cycle still stops at the execution cap.
+  const loop: PipelineGraph = {
+    nodes: [node("s", "start"), node("a", "variable", { variable: "spin" }), node("b", "variable", { variable: "spin" })],
+    edges: [
+      { id: "s-a", from: "s", to: "a", port: "out" },
+      { id: "ab", from: "a", to: "b", port: "out" },
+      { id: "ba", from: "b", to: "a", port: "out" },
+    ],
+  };
+  assert.deepEqual(validateGraph(loop), []);
+  const looped = await collect(loop, async () => { throw new Error("No model calls expected"); });
+  assert.match(last(looped).error!, /branching exceeded the per-run execution/);
 });
 
 test("disconnected unfinished drafts are allowed but reachable models must be configured", () => {
