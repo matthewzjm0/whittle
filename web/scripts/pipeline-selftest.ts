@@ -31,6 +31,7 @@ import { registerToolCallingTests } from "./tool-calling-selftest";
 import { registerToolsTests } from "./tools-selftest";
 import { registerAgentLoopTests } from "./agent-loop-selftest";
 import { registerCheckBlockTests } from "./check-block-selftest";
+import { registerArtifactTests } from "./artifact-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 
 const tests: Array<{ name: string; run: () => Promise<void> | void }> = [];
@@ -49,6 +50,7 @@ registerToolCallingTests(test);
 registerToolsTests(test);
 registerAgentLoopTests(test);
 registerCheckBlockTests(test);
+registerArtifactTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {

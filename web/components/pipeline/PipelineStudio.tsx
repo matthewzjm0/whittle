@@ -17,6 +17,9 @@ import { ChatMessageList } from "./ChatMessageList";
 import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
+import { ArtifactPanel } from "./ArtifactPanel";
+import { saveArtifact } from "./artifact-state";
+import { extractHtmlDocument } from "./html-preview";
 import type { GeneratedPipeline } from "./pipeline-generator";
 import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph, applyResponseModeToMessages,
@@ -94,6 +97,7 @@ export function PipelineStudio() {
   const [attachments, setAttachments] = useState<Record<string, ChatAttachment[]>>({});
   const [search, setSearch] = useState("");
   const [showContext, setShowContext] = useState(false);
+  const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -578,6 +582,15 @@ export function PipelineStudio() {
       }
       const reply = newChatMessage("assistant", responseText, responseName, responseUsage);
       updateConversation({ messages: [...messages, reply] }, id);
+      // A reply carrying a full HTML document becomes a versioned artifact for this conversation.
+      const artifactHtml = extractHtmlDocument(responseText);
+      if (artifactHtml) {
+        setState((prev) => ({ ...prev, artifacts: saveArtifact(prev.artifacts, {
+          conversationId: id, kind: "html", text: artifactHtml,
+          title: conversation.title.trim() || text.slice(0, 48) || "Untitled artifact",
+        }).artifacts }));
+        setArtifactPanelOpen(true);
+      }
       setStatus("Response received.");
     } catch (e) {
       if (controller.signal.aborted) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
@@ -640,6 +653,10 @@ export function PipelineStudio() {
       setError("This model is in use. Remove its pipeline or team assignments, change any custom model steps, and update conversations before deleting it."); return;
     }
     setState((prev) => ({ ...prev, models: prev.models.filter((m) => m.id !== id) })); setModelEditor(null);
+  }
+
+  function deleteArtifact(id: string) {
+    setState((prev) => ({ ...prev, artifacts: prev.artifacts.filter((artifact) => artifact.id !== id) }));
   }
 
   function saveCustomBlock(block: CustomBlockDefinition) {
@@ -814,8 +831,11 @@ export function PipelineStudio() {
                 {!chatUsesPipeline && <label><span>Model</span><select aria-label="Chat model" disabled={!!busy || !conversation} value={conversation?.modelId ?? ""} onChange={(e) => updateConversation({ modelId: e.target.value })} className={s.modelSelect}>
                   <option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </select></label>}
+                <button className={s.ghostButton} onClick={() => setArtifactPanelOpen((open) => !open)}>Artifacts ({state.artifacts.length})</button>
               </div>
             </div>
+            <div className={s.chatDock}>
+            <div className={s.chatColumn}>
             <div className={s.chatScroll}>
               {!conversation || conversation.messages.length === 0 ? <div className={s.chatWelcome}>
                 <span className={s.welcomeMark}>_</span><span className={s.eyebrow}>A LITTLE ROOM TO THINK</span><h2>Start with a question.<br /><span>Keep the context.</span></h2>
@@ -841,6 +861,9 @@ export function PipelineStudio() {
               </form>
               <div className={s.composerNote}><button onClick={() => setInspectorOpen(true)}>Context: ~{contextTokens.toLocaleString()} tokens{chatWindow ? ` / ${chatWindow.toLocaleString()}` : ""}</button><span>Enter to send &middot; Shift+Enter for a new line</span></div>
               {chatEstimate && <p className={s.composerEstimate} aria-label="Estimated run cost">Rough run estimate: {formatEstimate(chatEstimate)} &middot; {chatEstimate.calls} {chatEstimate.calls === 1 ? "model call" : "model calls"} &middot; {chatEstimate.inputTokens.toLocaleString()} in / {chatEstimate.outputTokens.toLocaleString()} out</p>}
+            </div>
+            </div>
+            {artifactPanelOpen && <ArtifactPanel artifacts={state.artifacts} activeConversationId={state.activeConversationId} onClose={() => setArtifactPanelOpen(false)} onDelete={deleteArtifact} />}
             </div>
           </>}
           <RunSummary run={runMetrics.run} />

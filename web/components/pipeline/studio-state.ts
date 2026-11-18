@@ -1,8 +1,8 @@
 import { defaultGraph, DEFAULT_CHECK_RETRIES, LIMITS, validateCustomBlocks } from "../../lib/pipeline";
 import { validateGraphIssues, validateModels } from "../../lib/pipeline/validation";
 import type { GraphValidationCode } from "../../lib/pipeline/validation";
-import type { CustomBlockDefinition } from "@/lib/pipeline";
-import type { Message, PipelineGraph, StudioModel, TokenUsage } from "../../lib/pipeline";
+import { clipArtifacts, ARTIFACT_LIMITS } from "./artifact-state";
+import type { CustomBlockDefinition, Message, PipelineGraph, StudioModel, TokenUsage } from "../../lib/pipeline";
 
 export type ChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: TokenUsage };
 export type Conversation = {
@@ -16,6 +16,17 @@ export type Conversation = {
 };
 export type SavedPipeline = { id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean };
 export type CustomBlock = CustomBlockDefinition;
+export type ArtifactKind = "html" | "text";
+export type ArtifactVersion = { text: string; createdAt: number };
+export type Artifact = {
+  id: string;
+  title: string;
+  kind: ArtifactKind;
+  /** Conversation the artifact was captured from; detached artifacts have none. */
+  conversationId?: string;
+  versions: ArtifactVersion[];
+  updatedAt: number;
+};
 export type StudioState = {
   version: 3;
   models: StudioModel[];
@@ -35,6 +46,7 @@ export type StudioState = {
   providerTimeoutMs: number;
   conversations: Conversation[];
   activeConversationId: string | null;
+  artifacts: Artifact[];
 };
 export const STORAGE_KEY = "pipeline-studio.v1";
 
@@ -50,7 +62,7 @@ function withoutApiKey<T extends { apiKey?: string }>(value: T): Omit<T, "apiKey
 
 export function initialState(): StudioState {
   const graph = defaultGraph();
-  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null };
+  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null, artifacts: [] };
 }
 
 export function newConversation(modelId = ""): Conversation {
@@ -88,6 +100,7 @@ export function serializeState(state: StudioState): string {
       ...(apiKey ? { apiKey } : {}),
     })),
     customBlocks: state.customBlocks.map(withoutApiKey),
+    artifacts: clipArtifacts(state.artifacts),
   });
 }
 
@@ -167,6 +180,24 @@ export function restoreState(raw: string): StudioState {
       && (m.modelName === undefined || typeof m.modelName === "string")
       && (m.usage === undefined || (m.usage && Number.isSafeInteger(m.usage.input) && m.usage.input >= 0 && Number.isSafeInteger(m.usage.output) && m.usage.output >= 0)))).slice(0, 100);
   if (conversations.length !== parsed.conversations.length) throw new Error("Invalid saved conversations.");
+  const rawArtifacts = parsed.artifacts ?? [];
+  if (!Array.isArray(rawArtifacts)) throw new Error("Invalid saved artifacts.");
+  const artifacts = clipArtifacts(rawArtifacts.map((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid saved artifacts.");
+    const { id, title, kind, conversationId, versions, updatedAt } = raw;
+    if (typeof id !== "string" || !id || id.length > 128 || typeof title !== "string" || !title.trim() || title.length > 200
+      || (kind !== "html" && kind !== "text") || !Array.isArray(versions) || !versions.length
+      || versions.length > ARTIFACT_LIMITS.versionsPerArtifact || typeof updatedAt !== "number" || !Number.isFinite(updatedAt)
+      || versions.some((version) => !version || typeof version !== "object" || typeof version.text !== "string"
+        || version.text.length > ARTIFACT_LIMITS.versionChars || typeof version.createdAt !== "number" || !Number.isFinite(version.createdAt))
+      || (conversationId !== undefined && (typeof conversationId !== "string" || !conversationId || conversationId.length > 128)))
+      throw new Error("Invalid saved artifacts.");
+    return {
+      id, title, kind, updatedAt,
+      ...(conversationId === undefined ? {} : { conversationId }),
+      versions: (versions as Array<{ text: string; createdAt: number }>).map((version) => ({ text: version.text, createdAt: version.createdAt })),
+    } as Artifact;
+  }));
   return {
     version: 3, models, customBlocks, pipelines, activePipelineId, graph: activePipeline.graph, conversations,
     pipelineName: activePipeline.name,
@@ -179,5 +210,6 @@ export function restoreState(raw: string): StudioState {
     providerTimeoutMs: Number.isInteger(parsed.providerTimeoutMs) && parsed.providerTimeoutMs >= 10_000 && parsed.providerTimeoutMs <= LIMITS.providerTimeoutMaxMs
       ? parsed.providerTimeoutMs : LIMITS.providerTimeoutMs,
     activeConversationId: conversations.some((c) => c.id === parsed.activeConversationId) ? parsed.activeConversationId : conversations[0]?.id ?? null,
+    artifacts,
   };
 }
