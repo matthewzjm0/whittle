@@ -20,9 +20,9 @@ npm start          # serve the production build
 
 ## Security model
 
-- Every model and custom-block API key stays in page memory only: never written to browser storage, exports, or test fixtures. Re-enter keys after reloading.
+- Model API keys are saved unencrypted in browser storage. Custom-block API keys stay in memory; workspace exports exclude both.
 - You connect and pay for your own models. There is no bundled key, no middleman, and no default provider; costs are billed directly to the accounts you configure.
-- Workspace data (pipelines, chats, models without keys) is stored unencrypted per-browser. Use Export/Import for backup and migration between machines.
+- Workspace data (pipelines, chats, models and model keys) is stored unencrypted per-browser. The app currently has no workspace backup or migration buttons; clearing browser data removes the workspace.
 - This is a single-user local tool, not a hosted multi-user service. Loopback/self-hosted endpoints are disabled by default (`PIPELINE_ALLOW_LOOPBACK=false` in `.env.example`); enable only on a machine you trust, and never expose a loopback-enabled instance to an untrusted network.
 - Requests are same-origin with bounded validation in `lib/pipeline/`; the browser never talks to providers directly.
 

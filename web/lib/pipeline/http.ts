@@ -5,6 +5,7 @@ import { completeOpenAI, createComplete, discoverOpenAIModels, executeCustomHttp
 import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
 import { createWorkspaceTools } from "./tools";
 import { runPipeline } from "./runner";
+import { reachableNodes } from "./reach";
 import { validateCompletion, validateRequest } from "./validation";
 import type { AgentTools } from "./types";
 
@@ -102,6 +103,7 @@ export async function handlePipelineRequest(
       checkAbort(request.signal);
       return Response.json(validateCompletion(result), { headers });
     }
+    if (reachableNodes(body.graph).some((node) => node.type === "delegated")) throw new PipelineError("legacyTeam");
     const controller = new AbortController();
     const abort = () => controller.abort();
     request.signal.addEventListener("abort", abort, { once: true });

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
+import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, reachableNodes, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
 import type { CustomBlockDefinition, DelegationAuto, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { Field } from "./Field";
 import { ModelDialog } from "./ModelDialog";
@@ -22,31 +22,22 @@ import { saveArtifact } from "./artifact-state";
 import { extractHtmlDocument } from "./html-preview";
 import type { GeneratedPipeline } from "./pipeline-generator";
 import {
-  applyResponseModeToCustomBlocks, applyResponseModeToGraph, applyResponseModeToMessages,
+  applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens, responseModeInstruction,
 } from "./response-settings";
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
+import { fitChatContext } from "./fit-chat-context";
+import { MathText } from "./math-text";
 import type { ChatMessage, Conversation, SavedPipeline, StudioState } from "./studio-state";
 import s from "./studio.module.css";
 
 const BLOCKS = [
   { type: "start", mark: "GO", label: "Start", detail: "Receive your input" },
-  { type: "delegated", mark: "TEAM", label: "Team", detail: "Coordinate parallel workers" },
   { type: "agent", mark: "AGT", label: "Agent", detail: "Call tools until answered" },
   { type: "condition", mark: "IF", label: "Condition", detail: "Branch on response text" },
   { type: "variable", mark: "x=", label: "Set variable", detail: "Keep or transform a value" },
   { type: "output", mark: "OUT", label: "Output", detail: "Return the final result" },
 ] as const;
-
-/** Comma-separated variable names; invalid or duplicate names are dropped. */
-function parseVariableList(text: string): string[] {
-  const names = new Map<string, true>();
-  for (const part of text.split(",")) {
-    const name = part.trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) && !["input", "value"].includes(name)) names.set(name, true);
-  }
-  return [...names.keys()];
-}
 
 function customBlockKind(block: CustomBlockDefinition) {
   switch (block.action.kind) {
@@ -72,6 +63,8 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
 }
 
 type ChatAttachment = { name: string; text: string };
+type WorkerInput = { branchId?: string; assignment: string; messages: NonNullable<PipelineEvent["messages"]> };
+const WORKER_INPUT_HISTORY = 10;
 
 export function PipelineStudio() {
   const runMetrics = useRunStats();
@@ -90,6 +83,9 @@ export function PipelineStudio() {
   const [activeNodeId, setActiveNodeId] = useState<string>();
   const [nodeStatuses, setNodeStatuses] = useState<Record<string, PipelineNodeStatus>>({});
   const [outputs, setOutputs] = useState<Record<string, string>>({});
+  // Live worker requests stay in page memory only; the last ten per worker are retained for retry loops.
+  const [workerInputs, setWorkerInputs] = useState<Record<string, WorkerInput[]>>({});
+  const [workerInputPipelineId, setWorkerInputPipelineId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [extractingFile, setExtractingFile] = useState(false);
   // Attachments stay in memory per conversation: extracted text is spliced into the
@@ -97,12 +93,13 @@ export function PipelineStudio() {
   const [attachments, setAttachments] = useState<Record<string, ChatAttachment[]>>({});
   const [search, setSearch] = useState("");
   const [showContext, setShowContext] = useState(false);
+  const [showMath, setShowMath] = useState(false);
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const importRef = useRef<HTMLInputElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const unparsedStorageRef = useRef<string | null>(null);
   const undoRef = useRef<PipelineGraph[]>([]);
@@ -119,7 +116,7 @@ export function PipelineStudio() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       if (raw) setState(restoreState(raw));
       unparsedStorageRef.current = null;
-    } catch { setStatus("Saved workspace could not be loaded and was left untouched. Export it for recovery, or import a valid backup."); }
+    } catch { setStatus("Saved workspace could not be loaded and was left untouched. Browser storage may need manual recovery."); }
     setReady(true);
     // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
     const requested = new URLSearchParams(window.location.search).get("tab");
@@ -128,14 +125,14 @@ export function PipelineStudio() {
   }, []);
 
   const persist = useEffectEvent(() => {
-    if (unparsedStorageRef.current !== null) return;
+    if (!ready || unparsedStorageRef.current !== null) return;
     const serialized = serializeState(stateRef.current);
     if (serialized === savedStorageRef.current) return;
     try {
       localStorage.setItem(STORAGE_KEY, serialized);
       savedStorageRef.current = serialized;
     } catch {
-      setStatus("Browser storage is full or unavailable. Export your pipeline and chat logs to keep a backup.");
+      setStatus("Browser storage is full or unavailable. Recent workspace changes may not be saved.");
     }
   });
 
@@ -184,10 +181,12 @@ export function PipelineStudio() {
   const selectedNode = canvasGraph.nodes.find((n) => n.id === selectedId);
   const selectedCustomBlock = selectedNode?.type === "custom" ? state.customBlocks.find((block) => block.id === selectedNode.customBlockId) : undefined;
   const context = conversation ? chatContext(conversation) : [];
-  const nextContext = conversation ? applyResponseModeToMessages(chatContext(conversation, [...conversation.messages, ...(draft.trim() || currentAttachments.length ? [{ id: "draft", role: "user" as const, content: pendingContent, createdAt: 0 }] : [])]), state.responseMode) : [];
-  const pipelineInput = formatPipelineChatInput(nextContext);
   const chatPipelineModels = chatPipeline ? reachableModelCalls(chatPipeline.graph, state.customBlocks, state.models)
     .flatMap((call) => { const model = state.models.find((item) => item.id === call.modelId); return model ? [{ ...call, prompt: [call.prompt, responseModeInstruction(state.responseMode)].filter(Boolean).join("\n\n"), model }] : []; }) : [];
+  const fitOptions = { pipeline: chatUsesPipeline, model: chatModel, pipelineModels: chatPipelineModels, responseMode: state.responseMode, outputTokensMode: state.outputTokensMode, maxOutputTokens: state.maxOutputTokens };
+  const nextFit = conversation ? fitChatContext(conversation, [...conversation.messages, ...(draft.trim() || currentAttachments.length ? [{ id: "draft", role: "user" as const, content: pendingContent, createdAt: 0 }] : [])], fitOptions) : undefined;
+  const nextContext = nextFit?.messages ?? [];
+  const pipelineInput = formatPipelineChatInput(nextContext);
   const chatContextTokens = chatUsesPipeline
     ? Math.max(0, ...chatPipelineModels.map(({ prompt }) => estimateTokens([
       ...(conversation?.system.trim() || prompt ? [{ role: "system" as const, content: [conversation?.system.trim(), prompt].filter(Boolean).join("\n\n") }] : []),
@@ -196,7 +195,7 @@ export function PipelineStudio() {
     : estimateTokens(nextContext);
   const chatWindow = chatUsesPipeline ? (chatPipelineModels.length ? Math.min(...chatPipelineModels.map(({ model }) => model.contextWindow)) : undefined) : chatModel?.contextWindow;
   const contextTokens = chatContextTokens;
-  const chatOutputTokens = resolveOutputTokens(state.outputTokensMode, state.maxOutputTokens, state.responseMode, contextTokens, chatWindow);
+  const chatOutputTokens = resolveOutputTokens(state.outputTokensMode, state.maxOutputTokens, state.responseMode, contextTokens, chatWindow, chatUsesPipeline);
   const contextRatio = chatWindow ? Math.min(100, (contextTokens + chatOutputTokens) / chatWindow * 100) : 0;
   const chatEstimate = chatUsesPipeline && chatPipeline
     ? estimateRunCost(
@@ -307,6 +306,16 @@ export function PipelineStudio() {
     changeGraph({ ...state.graph, nodes });
   }
 
+  function setModelMode(mode: "single" | "orchestrator" | "worker" | "assembler") {
+    if (!selectedNode || busy || (selectedNode.type !== "model" && selectedNode.type !== "delegated")) return;
+    if (selectedNode.type === "model" && (selectedNode.modelMode ?? "single") === mode) return;
+    if (selectedNode.type === "delegated" && !window.confirm("Convert this legacy Team block? Its internal worker settings will be removed. Connect Worker blocks to the new Orchestrator. You can undo this change.")) return;
+    const leader = selectedNode.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models).leader?.id : selectedNode.modelId;
+    const next: PipelineNode = { ...selectedNode, type: "model", modelMode: mode, modelId: leader ?? state.models[0]?.id ?? "" };
+    for (const key of ["leaderAuto", "leaderPool", "workerAuto", "workerPool", "workerModelIds", "validatorModelId", "maxWorkers"] as const) delete next[key];
+    changeGraph({ ...state.graph, nodes: state.graph.nodes.map((node) => node.id === next.id ? next : node) });
+  }
+
   function updateConversation(patch: Partial<Conversation>, id = conversation?.id) {
     setState((prev) => ({ ...prev, conversations: prev.conversations.map((c) => c.id === id ? { ...c, ...patch } : c) }));
   }
@@ -414,6 +423,11 @@ export function PipelineStudio() {
       if (!line.trim()) return;
       const event = JSON.parse(line) as PipelineEvent;
       runMetrics.record(event);
+      if (event.type === "worker-input" && event.nodeId && typeof event.assignment === "string" && Array.isArray(event.messages)) {
+        const nodeId = event.nodeId;
+        const entry: WorkerInput = { branchId: event.branchId, assignment: event.assignment, messages: event.messages };
+        setWorkerInputs((previous) => ({ ...previous, [nodeId]: [...(previous[nodeId] ?? []), entry].slice(-WORKER_INPUT_HISTORY) }));
+      }
       if (event.type === "error") {
         if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: controller.signal.aborted ? "stopped" : "failed" }));
         throw new Error(event.error || "Pipeline failed.");
@@ -461,8 +475,9 @@ export function PipelineStudio() {
       const extracted = (await extractFileText(file)).trim();
       if (attachmentConversationRef.current !== conversationId) return;
       if (!extracted) { setError("The selected file contains no extractable text."); return; }
-      const text = extracted.length > LIMITS.inputChars ? extracted.slice(0, LIMITS.inputChars) : extracted;
-      setStatus(extracted.length > LIMITS.inputChars
+      const fileLimit = Math.max(0, LIMITS.inputChars - file.name.length - 32);
+      const text = extracted.length > fileLimit ? extracted.slice(0, fileLimit) : extracted;
+      setStatus(extracted.length > fileLimit
         ? "File text was truncated to fit the message limit."
         : "File attached. Its text is included with your next message.");
       setAttachments((previous) => ({ ...previous, [conversationId]: [...previous[conversationId] ?? [], { name: file.name.replace(/[\r\n]/g, " "), text }] }));
@@ -478,6 +493,18 @@ export function PipelineStudio() {
     if (!conversation) return;
     const id = conversation.id;
     setAttachments((previous) => ({ ...previous, [id]: (previous[id] ?? []).filter((_, i) => i !== index) }));
+  }
+
+  function insertMath(before: string, after = "", fallback = "") {
+    const textarea = draftRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const selection = draft.slice(start, end) || fallback;
+    const next = draft.slice(0, start) + before + selection + after + draft.slice(end);
+    if (next.length > LIMITS.inputChars) { setError("This insertion would exceed the message size limit."); return; }
+    setDraft(next);
+    requestAnimationFrame(() => { textarea.focus(); textarea.setSelectionRange(start + before.length, start + before.length + selection.length); });
   }
 
   async function sendMessage(retry = false) {
@@ -502,9 +529,19 @@ export function PipelineStudio() {
     }
     const messages: ChatMessage[] = retry ? conversation.messages : [...conversation.messages, newChatMessage("user", content)];
     if (retry && messages.at(-1)?.role !== "user") return;
-    const requestMessages = applyResponseModeToMessages(chatContext(conversation, messages), state.responseMode);
+    const fitted = fitChatContext(conversation, messages, fitOptions);
+    const requestMessages = fitted.messages;
     const serializedInput = formatPipelineChatInput(requestMessages);
+    if (!fitted.fits) {
+      setError("The latest message and instructions do not fit the available context or input limits. Shorten the message, remove an attachment, reduce reserved output, or choose a larger model window.");
+      setInspectorOpen(true);
+      return;
+    }
     if (chatUsesPipeline && chatPipeline) {
+      if (reachableNodes(chatPipeline.graph).some((node) => node.type === "delegated")) {
+        setError("Legacy Team blocks cannot run. Convert them to Orchestrator mode and connect Worker blocks.");
+        return;
+      }
       if (serializedInput.length > LIMITS.inputChars) {
         setError("Pipeline chat input exceeds the size limit. Reduce the recent-message depth in Context settings.");
         setInspectorOpen(true);
@@ -524,14 +561,6 @@ export function PipelineStudio() {
         setInspectorOpen(true);
         return;
       }
-      const overContext = chatPipelineModels.find(({ prompt, model }) => estimateTokens([
-        ...(conversation.system.trim() || prompt ? [{ role: "system" as const, content: [conversation.system.trim(), prompt].filter(Boolean).join("\n\n") }] : []),
-        { role: "user", content: serializedInput },
-      ]) + chatOutputTokens > model.contextWindow);
-      if (overContext) {
-        setError(`Context exceeds ${overContext.model.name}'s window at ${overContext.role.toLowerCase()} for block "${overContext.node.label}". Reduce conversation history or output reservation.`);
-        setInspectorOpen(true); return;
-      }
     } else if (chatModel && estimateTokens(requestMessages) + chatOutputTokens > chatModel.contextWindow) {
       setError("Context is full. Reduce recent messages or reserved output in Context settings, or choose a larger model window.");
       setInspectorOpen(true);
@@ -545,7 +574,7 @@ export function PipelineStudio() {
       setAttachments((previous) => ({ ...previous, [id]: [] }));
     }
     setError(""); setBusy("chat"); setStatus(chatUsesPipeline ? `Running pipeline: ${chatPipeline?.name}...` : `Waiting for ${chatModel?.name}...`);
-    if (chatUsesPipeline) { setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); }
+    if (chatUsesPipeline) { setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); setWorkerInputs({}); setWorkerInputPipelineId(chatPipeline?.id ?? null); }
     if (chatUsesPipeline && chatPipeline) runMetrics.begin(chatPipeline, state.customBlocks);
     const controller = new AbortController(); requestRef.current = controller;
     try {
@@ -584,14 +613,14 @@ export function PipelineStudio() {
       updateConversation({ messages: [...messages, reply] }, id);
       // A reply carrying a full HTML document becomes a versioned artifact for this conversation.
       const artifactHtml = extractHtmlDocument(responseText);
-      if (artifactHtml) {
+      if (artifactHtml && artifactHtml.length <= LIMITS.textChars) {
         setState((prev) => ({ ...prev, artifacts: saveArtifact(prev.artifacts, {
           conversationId: id, kind: "html", text: artifactHtml,
           title: conversation.title.trim() || text.slice(0, 48) || "Untitled artifact",
         }).artifacts }));
         setArtifactPanelOpen(true);
       }
-      setStatus("Response received.");
+      setStatus(artifactHtml && artifactHtml.length > LIMITS.textChars ? "Response received, but the HTML artifact exceeds the size limit and was not saved." : "Response received.");
     } catch (e) {
       if (controller.signal.aborted) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
       else { settleRunningNodes("failed"); setError(e instanceof Error ? e.message : "Chat request failed."); setStatus("Chat request failed."); }
@@ -603,46 +632,9 @@ export function PipelineStudio() {
     }
   }
 
-  function exportWorkspace() {
-    let serialized = serializeState(state);
-    if (unparsedStorageRef.current) {
-      try {
-        const parsed = JSON.parse(unparsedStorageRef.current) as Record<string, unknown>;
-        for (const key of ["models", "customBlocks"]) {
-          const items = parsed[key];
-          if (Array.isArray(items)) parsed[key] = items.map((item) => {
-            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-            const safe = { ...item } as Record<string, unknown>;
-            delete safe.apiKey;
-            return safe;
-          });
-        }
-        serialized = JSON.stringify(parsed);
-      } catch { setError("The saved workspace could not be safely exported. Import a valid backup before continuing."); return; }
-    }
-    const url = URL.createObjectURL(new Blob([serialized], { type: "application/json" }));
-    const a = document.createElement("a"); a.href = url; a.download = "pipeline-studio.json"; a.click(); URL.revokeObjectURL(url);
-    setStatus("Exported pipeline, model settings, and chat logs. API keys were excluded.");
-  }
-
-  async function importWorkspace(file?: File) {
-    if (!file || busy) return;
-    try {
-      if (file.size > 10_000_000) throw new Error("Import must be smaller than 10 MB.");
-      const next = restoreState(await file.text());
-      if (!window.confirm("Replace this workspace with the imported pipeline, models, and chat logs? Export first to keep a backup.")) return;
-      unparsedStorageRef.current = null;
-      runMetrics.clear();
-      clearUndo();
-        setState(next); setSelectedId(null); setNodeStatuses({}); setOutputs({}); setDraft(""); setError("");
-      setStatus("Workspace imported. Re-enter model and HTTP custom-block API keys; credentials are never imported.");
-    } catch (e) { setError(e instanceof Error ? e.message : "Unable to import workspace."); }
-    finally { if (importRef.current) importRef.current.value = ""; }
-  }
-
   function saveModel(model: StudioModel) {
     setState((prev) => ({ ...prev, models: prev.models.some((m) => m.id === model.id) ? prev.models.map((m) => m.id === model.id ? model : m) : [...prev.models, model] }));
-    setModelEditor(null); setError(""); setStatus(`Model "${model.name}" is available in Pipeline and Chat. API key stays in memory.`);
+    setModelEditor(null); setError(""); setStatus(`Model "${model.name}" is available in Pipeline and Chat. API key is saved in this browser.`);
   }
 
   function deleteModel(id: string) {
@@ -694,18 +686,21 @@ export function PipelineStudio() {
   }
 
   const selectedOutput = selectedId && Object.hasOwn(outputs, selectedId) ? outputs[selectedId] : undefined;
+  const selectedWorkerInputs = selectedId && workerInputPipelineId === (monitorChatPipeline?.id ?? state.activePipelineId) ? workerInputs[selectedId] ?? [] : [];
   const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
   const leaderPool = selectedNode?.leaderPool ?? [];
   const workerPool = selectedNode?.workerPool ?? [];
   const settingsFields = <>
-    <Field label="Max retries per Check" hint={`How many times each reachable Check block may take its fail edge (up to ${LIMITS.checkRetries}). A failed, looping check then stops the run with a named error; the global execution cap is the backstop.`}>
+    <Field label="Max retries per Check" hint={`Maximum retries after a failed check (up to ${LIMITS.checkRetries}).`}>
       <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={!!busy}
         onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
     </Field>
-    <Field label="Response detail" hint="This mode changes instructions sent to model steps and direct chat."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
-    <Field label="Output token reservation" hint="Auto reserves up to 512 tokens for Minimal or 4096 for Detailed, clamped to estimated remaining context. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
+    <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
+    <details><summary>Advanced</summary>
+    <Field label="Output token reservation" hint="Auto reserves up to 4096 tokens per pipeline call (at most half the model window), or 512 for Minimal / 4096 for Detailed direct chat, clamped to estimated remaining context. Longer pipeline outputs can increase costs. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
     <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
     {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
+    </details>
   </>;
 
   return (
@@ -729,7 +724,7 @@ export function PipelineStudio() {
         {sidebarOpen && <button className={s.scrim} aria-label="Close library" onClick={() => setSidebarOpen(false)} />}
         <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
-          {tab === "settings" && <p className={s.sidebarHint}>Run-scoped settings for every pipeline. Open the Inspector here to edit them.</p>}
+          {tab === "settings" && <p className={s.sidebarHint}>Settings apply to runs in this workspace.</p>}
           {tab === "pipeline" ? <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
             <BlueprintGallery models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onCreate={(pipeline) => {
@@ -762,13 +757,7 @@ export function PipelineStudio() {
               {state.customBlocks.length === 0 && <p className={s.emptyNote}>No custom steps yet. Create a model, text, math, HTTP, or cost block.</p>}
               <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.customBlocks.length >= 64} onClick={() => setCustomBlockEditor("new")}>+ Create custom block</button>
             </div>
-          </> : tab === "settings" ? <div className={s.settingsPanel}>
-              <p className={s.sidebarHint}>These settings apply to every pipeline run from this workspace.
-                Check blocks retry their fail edge this many times before the run stops with an error, so loops cannot run forever.</p>
-              <p className={s.sidebarHint}>Per-block behavior (models, prompts, variables, checks) stays in each block&apos;s Inspector, opened with the Inspector button above.</p>
-              <p className={s.sidebarHint}>Loops are now allowed in pipelines: wire a Check&apos;s fail edge back to an earlier block and the run retreads that path until the check passes or the retry budget is spent.</p>
-            </div> : <>
-            <RunGoalsControls value={runMetrics.goals} onChange={runMetrics.setGoals} disabled={!!busy || !ready} />
+          </> : tab === "settings" ? null : <>
             <button className={s.newChat} disabled={!!busy || !ready} onClick={createConversation}>+ New conversation</button>
             <input className={s.search} aria-label="Search conversations" placeholder="Search conversations..." value={search} onChange={(e) => setSearch(e.target.value)} />
             <div className={s.conversationList}>
@@ -793,8 +782,7 @@ export function PipelineStudio() {
             {state.models.length === 0 && <p className={s.emptyNote}>No built-in models. Connect the models you want to use.</p>}
             <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
           </div>
-          <div className={s.storageActions}><button onClick={exportWorkspace} disabled={!ready}>Export</button><button onClick={() => importRef.current?.click()} disabled={!!busy || !ready}>Import</button><span>Autosaved locally</span></div>
-          <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(e) => void importWorkspace(e.target.files?.[0])} />
+          <div className={s.storageActions}><span>Autosaved locally</span></div>
         </aside>
 
         <main className={s.main}>
@@ -804,8 +792,8 @@ export function PipelineStudio() {
             </div>
             <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPanel}`} aria-label="Global run settings">
               {settingsFields}
-              <p className={s.sidebarHint}>Changes apply to the next run from this browser. Check retries can be raised or lowered between runs without touching any block.</p>
             </fieldset>
+            <div className={s.settingsPanel}><RunGoalsControls value={runMetrics.goals} onChange={runMetrics.setGoals} disabled={!!busy || !ready} /></div>
           </> : tab === "pipeline" ? <>
             <div className={s.pageToolbar}>
               {monitorChatPipeline
@@ -854,16 +842,27 @@ export function PipelineStudio() {
               {conversation?.messages.at(-1)?.role === "user" && !busy && <button className={s.retryButton} disabled={chatPipelineUnsaved} onClick={() => void sendMessage(true)}>Retry last message</button>}
               <form className={s.composer} onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
                 {currentAttachments.length > 0 && <div className={s.attachmentRow} role="list">{currentAttachments.map((file, index) => <span key={`${file.name}:${index}`} className={s.attachmentChip} role="listitem" aria-label={file.name}><span className={s.attachmentName} title={`${file.text.length.toLocaleString()} characters of extracted text`}>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} disabled={!!busy || extractingFile} onClick={() => removeAttachment(index)}>&times;</button></span>)}</div>}
-                <textarea aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : "Create a conversation to start chatting"} value={draft} disabled={!conversation || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => setDraft(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
+                <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : "Create a conversation to start chatting"} value={draft} disabled={!conversation || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => setDraft(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
                 <input ref={attachmentRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" aria-label="Choose file for chat" hidden onChange={(event) => void attachFile(event.target.files?.[0])} />
                 <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} onClick={() => attachmentRef.current?.click()}>{extractingFile ? "Reading file..." : "Attach file"}</button>
+                <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} aria-expanded={showMath} onClick={() => setShowMath((open) => !open)}>Math</button>
+                {showMath && <div className={s.mathTools} aria-label="Math input tools">
+                  <div className={s.mathButtons}>
+                    {["±", "×", "÷", "≤", "≥", "≠", "∞", "π", "θ", "∑", "∫", "√"].map((symbol) => <button type="button" key={symbol} aria-label={`Insert ${symbol}`} disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath(symbol)}>{symbol}</button>)}
+                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\(", "\\)", "x^2")}>Inline formula</button>
+                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\[", "\\]", "\\frac{a}{b}")}>Display formula</button>
+                  </div>
+                  <small>Type Unicode symbols or LaTeX using \( ... \), \[ ... \], $...$ or $$...$$. Select text before inserting a formula to wrap it.</small>
+                  {draft && <div className={s.mathPreview}><strong>Preview</strong><div className={s.messageText}><MathText text={draft} /></div></div>}
+                </div>}
                 <div className={s.composerBottom}><span>{chatUsesPipeline ? chatPipeline?.name || "Pipeline unavailable" : chatModel?.name || "No model selected"}</span>{busy === "chat" ? <button type="button" className={s.stopButton} onClick={stop}>Stop</button> : <button className={s.sendButton} disabled={!!busy || extractingFile || (!draft.trim() && !currentAttachments.length) || !conversation || (chatUsesPipeline ? !chatPipeline || chatPipelineUnsaved : !chatModel)}>Send &uarr;</button>}</div>
               </form>
               <div className={s.composerNote}><button onClick={() => setInspectorOpen(true)}>Context: ~{contextTokens.toLocaleString()} tokens{chatWindow ? ` / ${chatWindow.toLocaleString()}` : ""}</button><span>Enter to send &middot; Shift+Enter for a new line</span></div>
+              {!!nextFit?.excluded && <p role="status">{nextFit.excluded} older {nextFit.excluded === 1 ? "message is" : "messages are"} excluded from the next request to fit the selected history and context limits. They remain in the chat log.</p>}
               {chatEstimate && <p className={s.composerEstimate} aria-label="Estimated run cost">Rough run estimate: {formatEstimate(chatEstimate)} &middot; {chatEstimate.calls} {chatEstimate.calls === 1 ? "model call" : "model calls"} &middot; {chatEstimate.inputTokens.toLocaleString()} in / {chatEstimate.outputTokens.toLocaleString()} out</p>}
             </div>
             </div>
-            {artifactPanelOpen && <ArtifactPanel artifacts={state.artifacts} activeConversationId={state.activeConversationId} onClose={() => setArtifactPanelOpen(false)} onDelete={deleteArtifact} />}
+            {artifactPanelOpen && <ArtifactPanel key={state.artifacts.map((artifact) => `${artifact.id}:${artifact.updatedAt}:${artifact.versions.length}`).join("|")} artifacts={state.artifacts} activeConversationId={state.activeConversationId} onClose={() => setArtifactPanelOpen(false)} onDelete={deleteArtifact} getSecrets={() => [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : [])} />}
             </div>
           </>}
           <RunSummary run={runMetrics.run} />
@@ -875,8 +874,9 @@ export function PipelineStudio() {
           <div className={s.inspectorBody}>
             {tab === "settings" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
               {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
-                <span className={s.eyebrow}>{selectedNode.type.toUpperCase()} BLOCK</span>
+                <span className={s.eyebrow}>{selectedNode.type === "delegated" ? "MODEL" : selectedNode.type.toUpperCase()} BLOCK</span>
                 <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>
+                {(selectedNode.type === "model" || selectedNode.type === "delegated") && <Field label="Mode" hint={selectedNode.type === "delegated" ? "Legacy Team blocks cannot run. Convert this block to Orchestrator and connect Worker blocks." : "Orchestrators assign tasks to directly connected Worker blocks. Workers run in parallel; an Assembler combines their results."}><select value={selectedNode.type === "delegated" ? "legacy" : selectedNode.modelMode ?? "single"} onChange={(e) => { if (e.target.value !== "legacy") setModelMode(e.target.value as "single" | "orchestrator" | "worker" | "assembler"); }}>{selectedNode.type === "delegated" && <option value="legacy">Legacy Team (cannot run)</option>}<option value="single">Single model</option><option value="orchestrator">Orchestrator</option><option value="worker">Worker</option><option value="assembler">Assembler</option></select></Field>}
                 {(selectedNode.type === "model" || selectedNode.type === "agent" || selectedNode.type === "delegated" || (selectedNode.type === "custom" && selectedCustomBlock?.action.kind === "model")) && <Field label="Reasoning effort" hint={selectedNode.type === "delegated" ? "Applies to all team calls. Support varies by model; reasoning uses output tokens and can increase cost." : "Support varies by model and provider. Reasoning uses output tokens and can increase cost."}>
                   <select value={selectedNode.effort ?? ""} onChange={(e) => updateNode({ effort: (e.target.value || undefined) as PipelineNode["effort"] })}>
                     <option value="">Provider default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Xhigh</option><option value="max">Max</option>
@@ -889,9 +889,11 @@ export function PipelineStudio() {
                 </>}
                 {selectedNode.type === "model" && <>
                   <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
-                  <Field label="Instructions" hint="Previous block output is always sent as the user message."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
+                  <Field label="Instructions" hint={selectedNode.modelMode === "orchestrator" ? `Connect Worker blocks directly to this block. Connected workers: ${state.graph.edges.filter((edge) => edge.from === selectedNode.id && state.graph.nodes.some((n) => n.id === edge.to && n.type === "model" && n.modelMode === "worker")).length}.` : selectedNode.modelMode === "worker" ? "Receives the assigned task and original input from its Orchestrator." : selectedNode.modelMode === "assembler" ? "Receives the joined worker results and combines them into a complete answer." : "Previous block output is always sent as the user message."}><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
+                  {selectedNode.modelMode === "orchestrator" && <div className={s.delegationSection}><span className={s.delegationTitle}>Connected workers</span>{state.graph.edges.filter((edge) => edge.from === selectedNode.id).map((edge) => state.graph.nodes.find((n) => n.id === edge.to)).filter((n): n is PipelineNode => !!n && n.type === "model" && n.modelMode === "worker").map((worker) => <small key={worker.id}>{worker.label || "Worker"} · {state.models.find((model) => model.id === worker.modelId)?.name ?? "Model unavailable"}</small>)}</div>}
                 </>}
                 {selectedNode.type === "delegated" && <>
+                  <Field label="Instructions" hint="Optional instructions for the leader and workers."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
                   <div className={s.delegationSection}>
                     <span className={s.delegationTitle}>Leader</span>
                     <small>Plans worker roles and synthesizes their reports. Auto ranks your candidate list purely by token cost.</small>
@@ -968,7 +970,7 @@ export function PipelineStudio() {
                     </select></Field>
                   </div>
                   <Field label="Worker cap" hint={`Ceiling only. The leader chooses the exact count from 1 to ${selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS}; the hard limit is ${LIMITS.delegatedWorkers}.`}><input type="number" min={1} max={LIMITS.delegatedWorkers} value={selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS} onChange={(e) => updateNode({ maxWorkers: Math.max(1, Math.min(LIMITS.delegatedWorkers, Number(e.target.value) || 1)) })} /></Field>
-                  <p className={s.delegationNote}>No prompt is needed. The leader selects focused parallel work, workers return only complete assigned deliverables without extra explanation, and the leader assembles a draft for the validator to review and correct. Worker output requests share an 8,192-token budget; each coordinator and validator request is capped at 8,192 tokens. The validator reasons from text only and cannot run the code. Auto modes rank leader and worker models purely by token cost. Each run uses one planning call, one call per worker, one synthesis call, and one validator call.</p>
+                  <p className={s.delegationNote}>The leader plans parallel work and assembles a draft for the validator. Worker output requests share an 8,192-token budget; coordinator and validator requests are capped at 8,192 tokens each. Validation is text-only and cannot run code. Auto modes rank models by token cost. Each run uses one planning call, one per worker, one synthesis call, and one validator call; planning may retry once.</p>
                 </>}
                 {selectedNode.type === "condition" && <>
                   <Field label="Comparison"><select value={selectedNode.condition ?? "contains"} onChange={(e) => updateNode({ condition: e.target.value as PipelineNode["condition"] })}><option value="contains">Contains</option><option value="not-contains">Does not contain</option><option value="equals">Equals</option></select></Field>
@@ -1003,14 +1005,6 @@ export function PipelineStudio() {
                 {selectedNode.type === "output" && <Field label="Output template (optional)" hint="Leave empty to return the previous value."><textarea rows={4} value={selectedNode.prompt ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => {
                   const nodes = state.graph.nodes.map((n) => { if (n.id !== selectedNode.id) return n; const next = { ...n }; if (e.target.value) next.prompt = e.target.value; else delete next.prompt; return next; }); changeGraph({ ...state.graph, nodes });
                 }} /></Field>}
-                {["model", "agent", "delegated", "custom"].includes(selectedNode.type) && <>
-                  <Field label="Save output as variables" hint={`Comma-separated names (letters, numbers, underscores; no input/value). This block's output is stored in each name so later blocks can use it as {{name}}. Later Set variable blocks can transform it further.`}>
-                    <input value={(selectedNode.outputVariables ?? []).join(", ")} maxLength={512} placeholder="e.g. draft, answer" onChange={(e) => updateNode({ outputVariables: parseVariableList(e.target.value) })} />
-                  </Field>
-                  <Field label="Variables used (notes)" hint="Optional reminder list of names this block reads with {{...}}; all current variables are always available to templates.">
-                    <input value={(selectedNode.readVariables ?? []).join(", ")} maxLength={512} placeholder="e.g. {{draft}}" onChange={(e) => updateNode({ readVariables: parseVariableList(e.target.value) })} />
-                  </Field>
-                </>}
                 {selectedNode.type === "custom" && (selectedCustomBlock
                   ? <div className={s.customInspector}>
                     <span className={s.customType}>{customBlockKind(selectedCustomBlock)}</span>
@@ -1024,6 +1018,15 @@ export function PipelineStudio() {
                 {["model", "agent", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>. Blocks with saved output names store their output in those variables automatically.</p>}
                 <button className={s.dangerButton} onClick={() => { changeGraph({ nodes: state.graph.nodes.filter((n) => n.id !== selectedId), edges: state.graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId) }); setSelectedId(null); }}>Delete block</button>
               </fieldset> : <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>}
+              {selectedWorkerInputs.length > 0 && <section className={s.workerInputs} aria-label="Worker input">
+                <div className={s.sectionTitle}>Worker input <span>{busy === "chat" ? "LIVE" : "LAST RUN"}</span></div>
+                <small>Last {WORKER_INPUT_HISTORY} requests per worker, kept in page memory for this run. Inputs can contain private conversation text.</small>
+                {selectedWorkerInputs.map((entry, index) => <div key={`${index}:${entry.branchId ?? "1"}`} className={s.workerInputEntry}>
+                  <strong>Assignment {index + 1}{entry.branchId ? ` · branch ${entry.branchId}` : ""}</strong>
+                  <pre>{entry.assignment}</pre>
+                  <details><summary>Full request prepared for worker</summary>{entry.messages.map((message, messageIndex) => <div key={messageIndex}><strong>{message.role === "system" ? "System instructions" : message.role === "user" ? "User input (task and original input)" : message.role}</strong><pre>{message.content}</pre></div>)}</details>
+                </div>)}
+              </section>}
               {selectedOutput !== undefined && <div className={s.stepOutput}><div className={s.sectionTitle}>Step output</div><pre>{selectedOutput || "(empty)"}</pre></div>}
               <div className={s.validation}><span className={s.sectionTitle}>Graph check</span>{graphErrors.length ? graphErrors.map((item) => <p key={item}>{item}</p>) : <p className={s.valid}>Connected and ready to run.</p>}<small>Only connected blocks execute. Conditions and Checks follow one branch. Check fail edges can loop back; retries are bounded by the Settings limit.</small></div>
             </> : conversation ? <>
@@ -1032,7 +1035,7 @@ export function PipelineStudio() {
                 <Field label="System prompt" hint="Sent at the start of each request in this conversation."><textarea value={conversation.system} maxLength={LIMITS.templateChars} rows={6} placeholder="How should the model respond?" onChange={(e) => updateConversation({ system: e.target.value })} /></Field>
                 <Field label="Recent messages to include" hint={`${Math.max(0, conversation.messages.length - conversation.historyLimit)} older messages excluded from the next request. Logs are kept.`}><input type="number" min={1} max={200} value={conversation.historyLimit} onChange={(e) => updateConversation({ historyLimit: Math.max(1, Math.min(200, Number(e.target.value) || 1)) })} /></Field>
               </fieldset>
-              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#e5484d" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Delegated roles are generated at runtime, and each call's context is checked before it runs.` : "Includes your unsent draft."} Estimates are approximate; oversized context is blocked, not silently truncated.</small></div>
+              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#e5484d" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Pipeline steps may add context at runtime, so each call is checked again.` : "Includes your unsent draft."} Older messages are excluded when needed and remain in the chat log. Estimates are approximate.</small></div>
               <button className={s.ghostButton} onClick={() => setShowContext(!showContext)}>{showContext ? "Hide" : "Inspect"} request context</button>
               {showContext && <div className={s.contextPreview}>{chatUsesPipeline ? <>
                 {conversation.system.trim() && <details><summary>Conversation instructions</summary><pre>{conversation.system}</pre></details>}
@@ -1043,7 +1046,7 @@ export function PipelineStudio() {
           </div>
         </aside>}
       </div>
-      <footer className={s.statusbar} role="status"><span className={`${s.statusDot} ${busy ? s.workingDot : ""}`} /><span>{status}</span><span className={s.statusPrivacy}>Chats saved in this browser &middot; Keys in memory only</span></footer>
+      <footer className={s.statusbar} role="status"><span className={`${s.statusDot} ${busy ? s.workingDot : ""}`} /><span>{status}</span><span className={s.statusPrivacy}>Chats and model keys saved in this browser</span></footer>
       {modelEditor !== null && <ModelDialog key={modelEditor} existing={state.models.find((m) => m.id === modelEditor)} configuredModels={state.models} onSave={saveModel} onClose={() => setModelEditor(null)} onDelete={deleteModel} />}
       {customBlockEditor !== null && <CustomBlockDialog key={customBlockEditor} existing={state.customBlocks.find((block) => block.id === customBlockEditor)} models={state.models} onSave={saveCustomBlock} onClose={() => setCustomBlockEditor(null)} onDelete={deleteCustomBlock} />}
     </div>

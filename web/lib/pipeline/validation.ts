@@ -19,6 +19,16 @@ function text(value: unknown, max: number, min = 0): value is string {
   return typeof value === "string" && value.length >= min && value.length <= max;
 }
 
+/** Optional visual-only wire offset: both numbers, finite, and bounded so a graph cannot store absurd values. */
+function wireCurve(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!record(value) || !keys(value, ["x", "y"])) return false;
+  const { x, y } = value;
+  return typeof x === "number" && typeof y === "number"
+    && Number.isFinite(x) && Number.isFinite(y)
+    && Math.abs(x) <= LIMITS.curveOffset && Math.abs(y) <= LIMITS.curveOffset;
+}
+
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
@@ -256,7 +266,7 @@ export type GraphValidationCode =
   | "edge-port" | "duplicate-edge" | "start-count" | "unfinished-path" | "check-incomplete"
   | "model-missing" | "agent-missing" | "leader-missing" | "leader-pool" | "worker-missing" | "worker-pool"
   | "validator-missing" | "worker-limit" | "custom-missing" | "custom-model-missing"
-  | "condition-incomplete" | "variable-incomplete";
+  | "condition-incomplete" | "variable-incomplete" | "orchestrator-wiring" | "worker-wiring";
 export type GraphValidationIssue = { code: GraphValidationCode; message: string };
 
 /** Structural checks apply to every node; unfinished disconnected drafts are allowed. */
@@ -274,13 +284,14 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   const ids = new Set<string>();
   let templateSize = 0;
   for (const node of graph.nodes) {
-    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator", "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps"])
+    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "modelMode", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator", "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps"])
       || !text(node.id, 128, 1) || ids.has(node.id)
       || !["start", "model", "agent", "delegated", "custom", "condition", "check", "variable", "output"].includes(node.type as string)
       || typeof node.x !== "number" || !Number.isFinite(node.x) || Math.abs(node.x) > 100_000
       || typeof node.y !== "number" || !Number.isFinite(node.y) || Math.abs(node.y) > 100_000
       || !text(node.label, 256)
       || !optionalText(node.modelId, 128) || !optionalText(node.customBlockId, 128) || !optionalText(node.prompt, LIMITS.templateChars)
+      || !(node.modelMode === undefined || node.type === "model" && ["single", "orchestrator", "worker", "assembler"].includes(node.modelMode as string))
       || !(node.effort === undefined || isReasoningEffort(node.effort) && (node.type === "model" || node.type === "agent" || node.type === "delegated" || node.type === "custom"))
        || !optionalModelIds(node.workerModelIds) || !optionalModelIds(node.leaderPool) || !optionalModelIds(node.workerPool)
        || !optionalText(node.validatorModelId, 128)
@@ -313,9 +324,10 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   // Needed in the edge loop: custom blocks with a check action branch like Condition / Check.
   const customBlockMap = customBlocks === undefined ? undefined : new Map(customBlocks.map((block) => [block.id, block]));
   for (const edge of typed.edges) {
-    if (!record(edge) || !keys(edge, ["id", "from", "to", "port"])
+    if (!record(edge) || !keys(edge, ["id", "from", "to", "port", "curve"])
       || !text(edge.id, 128, 1) || edgeIds.has(edge.id)
       || !text(edge.from, 128, 1) || !text(edge.to, 128, 1)
+      || !wireCurve(edge.curve)
       || !nodes.has(edge.from) || !nodes.has(edge.to) || !["out", "pass", "fail"].includes(edge.port)) {
       return [{ code: "edge-fields", message: "Edges must have valid endpoints, ports and unique IDs." }];
     }
@@ -364,6 +376,17 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
     }
     if (node.type === "model" && (!node.modelId || (modelIds && !modelIds.has(node.modelId)))) {
       errors.push({ code: "model-missing", message: "Every reachable Model must reference a configured model." });
+    }
+    if (node.type === "model" && node.modelMode === "orchestrator") {
+      const targets = ports?.get("out") ?? [];
+      if (!targets.length || targets.length > LIMITS.delegatedWorkers || targets.some((target) => {
+        const worker = nodes.get(target);
+        return worker?.type !== "model" || worker.modelMode !== "worker";
+      })) errors.push({ code: "orchestrator-wiring", message: `An Orchestrator must connect directly to 1-${LIMITS.delegatedWorkers} Worker blocks only.` });
+    }
+    if (node.type === "model" && node.modelMode === "worker") {
+      const incoming = typed.edges.filter((edge) => edge.to === node.id && reachable.has(edge.from));
+      if (incoming.length !== 1 || nodes.get(incoming[0].from)?.modelMode !== "orchestrator") errors.push({ code: "worker-wiring", message: "A Worker must receive input from exactly one Orchestrator." });
     }
     if (node.type === "agent" && (!node.modelId || (modelIds && !modelIds.has(node.modelId)))) {
       errors.push({ code: "agent-missing", message: "Every reachable Agent block must reference a configured model." });
@@ -453,6 +476,7 @@ export function validateCompletion(value: unknown): CompletionResult {
     validateToolCalls(value.toolCalls, "response");
     toolCalls = (value.toolCalls as ToolCall[]).map((call) => ({ id: call.id, name: call.name, arguments: call.arguments }));
   }
+  if (!value.text.trim() && !toolCalls?.length) throw new PipelineError("response");
   const base = { text: value.text, ...(toolCalls ? { toolCalls } : {}) };
   if (value.usage !== undefined) {
     if (!record(value.usage)

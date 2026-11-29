@@ -86,7 +86,7 @@ export function formatPipelineChatInput(messages: Message[]): string {
     .join("\n\n");
 }
 
-export function serializeState(state: StudioState): string {
+export function serializeState(state: StudioState, includeModelKeys = true): string {
   return JSON.stringify({
     ...state,
     version: 3,
@@ -97,7 +97,7 @@ export function serializeState(state: StudioState): string {
       ...(outputTokenField ? { outputTokenField } : {}),
       ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
       ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
-      ...(apiKey ? { apiKey } : {}),
+      ...(includeModelKeys && apiKey ? { apiKey } : {}),
     })),
     customBlocks: state.customBlocks.map(withoutApiKey),
     artifacts: clipArtifacts(state.artifacts),
@@ -157,7 +157,7 @@ export function restoreState(raw: string): StudioState {
   const draftErrors = new Set<GraphValidationCode>([
     "start-count", "unfinished-path", "model-missing", "agent-missing", "leader-missing", "leader-pool",
     "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete", "check-incomplete",
-    "custom-config",
+    "custom-config", "orchestrator-wiring", "worker-wiring",
   ]);
   const pipelines = parsed.version === 1
     ? [{ id: "pipeline-migrated", name: parsed.pipelineName || "Untitled pipeline", graph: parsed.graph, input: parsed.input || "" }]

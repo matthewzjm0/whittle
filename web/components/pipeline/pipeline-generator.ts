@@ -14,7 +14,7 @@ export class PipelineGenerationError extends Error {
 
 export function pipelinePlannerError(message?: string, status?: number): PipelineGenerationError {
   if (status === 401 || /HTTP\s*401\b/i.test(message ?? "")) {
-    return new PipelineGenerationError("The orchestrator provider rejected its API key (HTTP 401). Edit that model and re-enter a valid key for its configured provider and base URL. Keys are held in memory only and must be re-entered after a page reload.");
+    return new PipelineGenerationError("The orchestrator provider rejected its API key (HTTP 401). Edit that model and enter a valid key for its configured provider and base URL.");
   }
   return new PipelineGenerationError(message || `Planner request failed${status ? ` (HTTP ${status})` : ""}.`);
 }
@@ -76,7 +76,8 @@ export function pipelinePlanMessages(task: string, orchestrator: StudioModel, wo
         `Return only strict JSON with exactly this shape: {"name":"Pipeline name","steps":[{"type":"model","label":"Step name","modelId":"allowed id","prompt":"Instructions for this model step"}]}. A step may instead be {"type":"delegated","label":"Team step","prompt":"Work assignment","maxWorkers":2}. The app adds Start and Output and connects steps in order; do not return graph nodes, edges, code, tools, URLs, or extra fields. Use 1-${MAX_GENERATED_STEPS} steps. Include a final model step assigned to the orchestrator to review and synthesize the earlier work.`,
         `Orchestrator model ID (used by every delegated step): ${JSON.stringify(orchestrator.id)}. Allowed model IDs for normal steps: ${JSON.stringify(allowedIds)}.`,
         parallelInstruction,
-        "Use only the provided model IDs. Every step prompt must be specific, honest about available information, and must not claim web access or tools unless configured. Do not include credentials or code intended to execute.",
+        "Use only the provided model IDs. Do not use template placeholders such as {{draft}} in step prompts. Every step prompt must be specific, honest about available information, and must not claim web access or tools unless configured. Do not include credentials or code intended to execute.",
+        "For code tasks, instruct the final review step to output the complete integrated implementation, not a summary or patch with omitted sections. For a requested web app or game, ask for a single runnable HTML document with embedded CSS and JavaScript and working controls; do not claim code was tested.",
       ].join("\n\n"),
     },
     { role: "user", content: objective },
@@ -108,6 +109,7 @@ export function parseGeneratedPipeline(text: string, task: string, orchestrator:
     const step = safeObject(value, ["type", "label", "prompt", "modelId", "maxWorkers"], ["type", "label", "prompt"]);
     const label = safeText(step.label, 128, "step label");
     const prompt = safeText(step.prompt, LIMITS.templateChars, "step prompt");
+    if (/\{\{|\}\}/.test(prompt)) throw new PipelineGenerationError("The plan contains unsupported template placeholders. Try again.");
     if (step.type === "model") {
       if (Object.keys(step).some((key) => !["type", "label", "prompt", "modelId"].includes(key))) throw new PipelineGenerationError("A model step contains unexpected fields.");
       if (typeof step.modelId !== "string" || !allowedIds.has(step.modelId)) throw new PipelineGenerationError("A model step selected a model outside your allowed list.");
@@ -127,15 +129,33 @@ export function parseGeneratedPipeline(text: string, task: string, orchestrator:
   if (finalStep?.type !== "model" || finalStep.modelId !== orchestrator.id) throw new PipelineGenerationError("The plan must end with a final model review assigned to the selected orchestrator.");
   try { checkSecrets([name, task, ...steps.flatMap((step) => [step.label, step.prompt ?? ""])], configuredSecrets(models)); }
   catch { throw new PipelineGenerationError("The generated plan may contain credentials and was not saved."); }
-  const nodes: PipelineNode[] = [
-    { id: crypto.randomUUID(), type: "start", label: "Start", x: 80, y: 160 },
-    ...steps.map((step, index) => ({ ...step, x: 360 + index * 280, y: 160 })),
-    { id: crypto.randomUUID(), type: "output", label: "Output", x: 360 + steps.length * 280, y: 160 },
-  ];
-  const graph: PipelineGraph = {
-    nodes,
-    edges: nodes.slice(1).map((node, index) => ({ id: crypto.randomUUID(), from: nodes[index].id, to: node.id, port: "out" as const })),
-  };
+  const nodes: PipelineNode[] = [{ id: crypto.randomUUID(), type: "start", label: "Start", x: 80, y: 160 }];
+  const edges: PipelineGraph["edges"] = [];
+  const connect = (from: string, to: string) => edges.push({ id: crypto.randomUUID(), from, to, port: "out" });
+  let previous = nodes[0].id;
+  let x = 360;
+  for (const step of steps) {
+    if (step.type !== "delegated") {
+      nodes.push({ ...step, x, y: 160 });
+      connect(previous, step.id);
+      previous = step.id; x += 280;
+      continue;
+    }
+    const coordinator: PipelineNode = { id: step.id, type: "model", modelMode: "orchestrator", label: step.label, modelId: orchestrator.id, prompt: step.prompt, x, y: 160 };
+    nodes.push(coordinator); connect(previous, coordinator.id);
+    const count = step.maxWorkers!;
+    const workerNodes: PipelineNode[] = Array.from({ length: count }, (_, index) => ({
+      id: crypto.randomUUID(), type: "model", modelMode: "worker", label: `Worker ${index + 1}`,
+      modelId: workers[index % workers.length].id, x: x + 280, y: 160 + index * 150,
+    }));
+    const assembler: PipelineNode = { id: crypto.randomUUID(), type: "model", modelMode: "assembler", label: "Assembler", modelId: orchestrator.id, x: x + 560, y: 160 };
+    nodes.push(...workerNodes, assembler);
+    for (const worker of workerNodes) { connect(coordinator.id, worker.id); connect(worker.id, assembler.id); }
+    previous = assembler.id; x += 840;
+  }
+  const output: PipelineNode = { id: crypto.randomUUID(), type: "output", label: "Output", x, y: 160 };
+  nodes.push(output); connect(previous, output.id);
+  const graph: PipelineGraph = { nodes, edges };
   if (nodes.length > LIMITS.nodes || validateGraph(graph, models).length) throw new PipelineGenerationError("The generated plan failed pipeline graph validation. Try again or simplify the task.");
   return { id: crypto.randomUUID(), name, input: task.trim(), graph };
 }

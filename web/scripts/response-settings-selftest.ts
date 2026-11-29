@@ -12,6 +12,9 @@ export function registerResponseSettingsTests(test: (name: string, run: () => vo
     assert.equal(resolveOutputTokens("auto", 2048, "detailed", 7800, 8192), 392);
     assert.equal(resolveOutputTokens("auto", 2048, "minimal", 8192, 8192), 1);
     assert.equal(resolveOutputTokens("manual", 777, "detailed", 100, 8192), 777);
+    assert.equal(resolveOutputTokens("auto", 2048, "minimal", 100, 8192, true), 4096);
+    assert.equal(resolveOutputTokens("auto", 2048, "minimal", 100, 1024, true), 512);
+    assert.equal(resolveOutputTokens("manual", 777, "minimal", 100, 8192, true), 777);
   });
 
   test("Minimal and Detailed modes add distinct model instructions without mutating user prompts", () => {
@@ -23,6 +26,7 @@ export function registerResponseSettingsTests(test: (name: string, run: () => vo
     assert.equal(messages[0].content, "Existing instruction");
     assert.equal(minimal[1].content, "Question");
     assert.notEqual(responseModeInstruction("minimal"), responseModeInstruction("detailed"));
+    assert.match(responseModeInstruction("minimal"), /complete requested code/);
     assert.match(applyResponseModeToMessages([{ role: "user", content: "Question" }], "minimal")[0].content, /Response detail: Minimal/);
   });
 

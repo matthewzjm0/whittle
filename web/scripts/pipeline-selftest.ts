@@ -32,7 +32,10 @@ import { registerToolsTests } from "./tools-selftest";
 import { registerAgentLoopTests } from "./agent-loop-selftest";
 import { registerCheckBlockTests } from "./check-block-selftest";
 import { registerArtifactTests } from "./artifact-selftest";
+import { registerReviewRegressionTests } from "./review-regression-selftest";
+import { registerConnectedWorkerTests } from "./connected-workers-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
+import { fitChatContext } from "../components/pipeline/fit-chat-context";
 
 const tests: Array<{ name: string; run: () => Promise<void> | void }> = [];
 const test = (name: string, run: () => Promise<void> | void) => tests.push({ name, run });
@@ -51,6 +54,8 @@ registerToolsTests(test);
 registerAgentLoopTests(test);
 registerCheckBlockTests(test);
 registerArtifactTests(test);
+registerReviewRegressionTests(test);
+registerConnectedWorkerTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {
@@ -92,6 +97,56 @@ const model: StudioModel = {
   id: "added-by-user", name: "My endpoint", model: "arbitrary-model-id",
   baseUrl: "https://api.example.com/v1", contextWindow: 8192,
 };
+test("chat fitting excludes oldest history while keeping the latest message and full log", () => {
+  const conversation = newConversation(model.id);
+  const make = (role: "user" | "assistant", content: string, id: string) => ({ id, role, content, createdAt: 0 });
+  conversation.system = "Keep this instruction";
+  conversation.messages = [make("user", "old".repeat(3000), "1"), make("assistant", "recent", "2"), make("user", "latest", "3")];
+  const options = { pipeline: false, model: { ...model, contextWindow: 1024 }, pipelineModels: [], responseMode: "minimal" as const, outputTokensMode: "manual" as const, maxOutputTokens: 100 };
+  const result = fitChatContext(conversation, conversation.messages, options);
+  assert.equal(result.excluded, 1);
+  assert.equal(result.fits, true);
+  assert.deepEqual(result.messages.map((message) => message.role), ["system", "assistant", "user"]);
+  assert.equal(result.messages.at(-1)?.content, "latest");
+  assert.equal(conversation.messages.length, 3);
+  const tooLarge = [make("user", "語".repeat(3000), "4")];
+  const rejected = fitChatContext(conversation, tooLarge, options);
+  assert.equal(rejected.fits, false);
+  assert.equal(rejected.messages.at(-1)?.content, tooLarge[0].content);
+});
+
+test("pipeline fitting respects input caps, model context, and the configured history depth", () => {
+  const conversation = newConversation(model.id);
+  conversation.messages = [
+    { id: "1", role: "user", content: "x".repeat(LIMITS.inputChars), createdAt: 0 },
+    { id: "2", role: "assistant", content: "recent", createdAt: 0 },
+    { id: "3", role: "user", content: "latest", createdAt: 0 },
+  ];
+  const options = { pipeline: true, pipelineModels: [{ model, prompt: "instruction" }], responseMode: "minimal" as const, outputTokensMode: "manual" as const, maxOutputTokens: 100 };
+  const result = fitChatContext(conversation, conversation.messages, options);
+  assert.equal(result.excluded, 1);
+  assert.equal(result.fits, true);
+  assert.match(formatPipelineChatInput(result.messages), /Assistant:\nrecent\n\nUser:\nlatest/);
+  conversation.historyLimit = 1;
+  assert.equal(fitChatContext(conversation, conversation.messages, options).excluded, 2);
+  const tooLarge = [conversation.messages[0]];
+  assert.equal(fitChatContext(conversation, tooLarge, options).fits, false);
+});
+
+test("larger pipeline inputs are accepted and automatic fitting reserves reply space", () => {
+  const conversation = newConversation(model.id);
+  const longMessage = { id: "1", role: "user" as const, content: "a".repeat(100_000), createdAt: 0 };
+  const largeModel = { ...model, contextWindow: 262_144 };
+  const options = { pipeline: true, pipelineModels: [{ model: largeModel, prompt: "" }], responseMode: "minimal" as const, outputTokensMode: "auto" as const, maxOutputTokens: 2048 };
+  assert.equal(fitChatContext(conversation, [longMessage], options).fits, true);
+  assert.doesNotThrow(() => validateRequest({ ...pipelineBody(), input: longMessage.content }));
+  const shortModel = { ...model, contextWindow: 1024 };
+  const messages = [
+    { ...longMessage, content: "a".repeat(1800) },
+    { id: "2", role: "user" as const, content: "latest", createdAt: 0 },
+  ];
+  assert.equal(fitChatContext(conversation, messages, { ...options, pipelineModels: [{ model: shortModel, prompt: "" }] }).excluded, 1);
+});
 const messages: Message[] = [
   { role: "system", content: "Be helpful." },
   { role: "user", content: "Remember blue." },
@@ -401,6 +456,19 @@ test("graph validation exposes stable distinct codes without changing user-facin
   // at the execution cap, and restore no longer throws for cycles.
   connected.edges.push({ id: "cycle", from: "m", to: "m", port: "out" });
   assert.deepEqual(restoreState(serializeState(state)).graph, structuredClone(connected));
+  // Wire routing is visual-only: a bounded offset round-trips, and out-of-range or malformed
+  // offsets are rejected instead of being stored.
+  const routed = structuredClone(connected);
+  routed.edges[0].curve = { x: 120, y: -80 };
+  const routedState = structuredClone(state);
+  routedState.graph = routed;
+  routedState.pipelines[0].graph = routed;
+  assert.deepEqual(restoreState(serializeState(routedState)).graph.edges[0].curve, { x: 120, y: -80 });
+  for (const curve of [{ x: 120 }, { x: "1", y: 2 }, { x: 5000, y: 0 }, { x: Number.POSITIVE_INFINITY, y: 0 }]) {
+    const bad = structuredClone(connected);
+    (bad.edges[0] as { curve?: unknown }).curve = curve;
+    assert.deepEqual(validateGraphIssues(bad, []).map((issue) => issue.code), ["edge-fields"]);
+  }
 });
 
 test("model steps receive prior values and emit real usage, not estimated usage", async () => {
@@ -1184,7 +1252,7 @@ test("model instruction context overflow fails before completing", async () => {
 });
 
 test("template expansion and aggregate variable state are bounded", async () => {
-  assert.throws(() => renderTemplate("{{value}}".repeat(3), "", "x".repeat(65_536), new Map()), PipelineError);
+  assert.throws(() => renderTemplate("{{value}}".repeat(3), "", "x".repeat(Math.ceil(LIMITS.textChars / 3)), new Map()), PipelineError);
   const graph = chain(node("s", "start"), node("a", "variable", { variable: "a" }),
     node("b", "variable", { variable: "b" }), node("c", "variable", { variable: "c" }), node("o", "output"));
   assert.match(last(await collect(graph, complete, "x".repeat(LIMITS.inputChars))).error!, /size limit/);

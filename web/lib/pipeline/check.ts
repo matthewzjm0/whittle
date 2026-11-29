@@ -9,6 +9,22 @@ export const CHECK_OPERATORS = [
 
 export type CheckOperator = (typeof CHECK_OPERATORS)[number];
 
+// Fixed-width patterns avoid catastrophic backtracking in JavaScript's regex engine.
+function safePattern(pattern: string): boolean {
+  if (pattern.length > 256) return false;
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === "\\") {
+      const next = pattern[++i];
+      if (!next || /[1-9k]/.test(next)) return false;
+    } else if (char === "[" && !inClass) inClass = true;
+    else if (char === "]" && inClass) inClass = false;
+    else if (!inClass && /[()*+?{}|]/.test(char)) return false;
+  }
+  return !inClass;
+}
+
 export function isCheckOperator(value: unknown): value is CheckOperator {
   return typeof value === "string" && (CHECK_OPERATORS as readonly string[]).includes(value);
 }
@@ -49,6 +65,7 @@ export function evaluateCheck(operator: CheckOperator, target: string | undefine
     case "not-contains": return !value.includes(targetText);
     case "equals": return value === targetText;
     case "regex":
+      if (!safePattern(targetText)) throw new PipelineError("graph");
       try { return new RegExp(targetText).test(value); }
       catch { throw new PipelineError("graph"); }
     case "non-empty": return value.trim().length > 0;
@@ -79,6 +96,7 @@ export function checkInputProblems(operator: unknown, target: string | undefined
   if (target === undefined) return "Reachable Check needs a target value for its operator.";
   if (target.length > LIMITS.checkTargetChars) return "The Check target is too long.";
   if (operator === "regex") {
+    if (!safePattern(target)) return "Check regex supports fixed-width patterns only (no groups, repetition, alternation, or backreferences; maximum 256 characters).";
     try { new RegExp(target); }
     catch { return "The Check pattern is not a valid regular expression."; }
     return null;

@@ -302,7 +302,7 @@
   border-radius: 5px;
   background: var(--block-color);
   color: #17171a;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-geist-sans), sans-serif;
   font-size: 10px;
   font-weight: 800;
 }
@@ -412,6 +412,37 @@
   opacity: 0.85;
 }
 
+.wireHandleGroup {
+  pointer-events: none;
+}
+
+.wireHandleHit {
+  fill: transparent;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.wireHandleHit:active {
+  cursor: grabbing;
+}
+
+.wireHandleHit:focus-visible {
+  outline: none;
+}
+
+.wireHandle {
+  fill: #f5f5f4;
+  stroke: #0f0f11;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.wireHandleHit:hover + .wireHandle,
+.wireHandleHit:focus-visible + .wireHandle {
+  fill: var(--accent, #e5484d);
+}
+
 .start { --block-color: #f5f5f4; }
 .model { --block-color: #dcdce0; }
 .agent { --block-color: #b9b9c0; }
@@ -457,7 +488,7 @@
 }
 
 .bottleneck { box-shadow: 0 0 0 3px #f5f5f4, 0 3px 0 #08080acc; }
-.duration { margin-left: auto; flex-shrink: 0; font: 8px Consolas, monospace; color: #8b8b91; white-space: nowrap; }
+.duration { margin-left: auto; flex-shrink: 0; font: 8px var(--font-geist-sans), sans-serif; color: #8b8b91; white-space: nowrap; }
 
 .nodeHeader {
   display: flex;
@@ -499,7 +530,7 @@
   border-radius: 6px;
   background: var(--block-color);
   color: #17171a;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-geist-sans), sans-serif;
   font-size: 10px;
   font-weight: 800;
 }
@@ -507,7 +538,7 @@
 .nodeTitle {
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
   line-height: 18px;
   text-overflow: ellipsis;
@@ -519,7 +550,7 @@
   margin: 5px 13px 0;
   overflow: hidden;
   color: #9a9aa2;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 17px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -575,7 +606,7 @@
 .branchLabel {
   position: absolute;
   right: 12px;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-geist-sans), sans-serif;
   font-size: 9px;
   font-weight: 700;
   line-height: 14px;
@@ -660,7 +691,7 @@
   right: 24px;
   bottom: 20px;
   color: #5c5c63;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-geist-sans), sans-serif;
   font-size: 10px;
   letter-spacing: 1.2px;
   pointer-events: none;
@@ -692,7 +723,7 @@
   border-radius: 8px;
   background: var(--accent-soft, rgba(229, 72, 77, 0.12));
   color: var(--accent-text, #ff8d90);
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-geist-sans), sans-serif;
   font-size: 12px;
   font-weight: 700;
 }

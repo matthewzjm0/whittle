@@ -32,7 +32,8 @@ export function backEdges(graph: PipelineGraph): Set<string> {
   const BLACK = 2;
   const color = new Map<string, number>();
   const back = new Set<string>();
-  for (const root of graph.nodes) {
+  const start = graph.nodes.find((node) => node.type === "start");
+  for (const root of [...(start ? [start] : []), ...graph.nodes]) {
     if ((color.get(root.id) ?? WHITE) !== WHITE) continue;
     color.set(root.id, GRAY);
     const stack: Array<{ id: string; index: number }> = [{ id: root.id, index: 0 }];

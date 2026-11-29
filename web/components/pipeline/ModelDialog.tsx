@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LIMITS } from "@/lib/pipeline";
 import type { ModelChoice, StudioModel } from "@/lib/pipeline";
 import { parseEndpoint } from "@/lib/pipeline/endpoint";
+import { validateModels } from "@/lib/pipeline/validation";
 import { Field } from "./Field";
 import s from "./studio.module.css";
 
@@ -88,7 +89,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
       if (!choice.id.trim()) throw new Error("Choose a model ID first.");
       const input = parseCost(inputCost, "Input");
       const output = parseCost(outputCost, "Output");
-      onSave({
+      const model: StudioModel = {
         id: existing?.id ?? crypto.randomUUID(),
         name: choice.name || choice.id,
         model: choice.id,
@@ -98,7 +99,9 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
         ...(form.apiKey ? { apiKey: form.apiKey } : {}),
         ...(input !== undefined ? { inputCostPerMillion: input } : {}),
         ...(output !== undefined ? { outputCostPerMillion: output } : {}),
-      });
+      };
+      validateModels([model]);
+      onSave(model);
     } catch (e) { setError(e instanceof Error ? e.message : "Invalid model configuration."); }
   }
   const visibleModels = modelChoices.filter((choice) => `${choice.name} ${choice.id}`.toLowerCase().includes(query.toLowerCase()));
@@ -155,4 +158,3 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
     </form>}
   </dialog>;
 }
-

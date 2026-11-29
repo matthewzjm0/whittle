@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { jsPDF } from "jspdf";
 import { Document, Packer, Paragraph } from "docx";
+import { LIMITS } from "../../lib/pipeline/limits";
 
 const key = "pipeline-studio.v1";
 
@@ -30,7 +31,7 @@ test("attachments report scanned PDFs, oversize files, and truncation", async ({
   await expect(page.getByText(/No extractable text found/)).toBeVisible();
   await input.setInputFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(5 * 1024 * 1024 + 1, 65) });
   await expect(page.getByText(/exceeds the 5 MB upload limit/)).toBeVisible();
-  await input.setInputFiles({ name: "long.txt", mimeType: "text/plain", buffer: Buffer.from("a".repeat(70_000)) });
+  await input.setInputFiles({ name: "long.txt", mimeType: "text/plain", buffer: Buffer.from("a".repeat(LIMITS.inputChars + 1_000)) });
   await expect(page.locator("footer[role=status]")).toContainText("truncated");
   await expect(page.getByRole("listitem", { name: "long.txt" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
@@ -77,21 +78,20 @@ test("malformed browser storage is not overwritten", async ({ page }) => {
   await expect.poll(() => page.evaluate((storageKey) => localStorage.getItem(storageKey), key)).toBe(broken);
 });
 
-test("workspace export can be imported and restored", async ({ page }) => {
-  await page.goto("/builder?tab=pipeline");
-  const name = page.getByRole("textbox", { name: "Pipeline name" });
-  await name.fill("Exported workflow");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export", exact: true }).click();
-  const download = await downloadPromise;
-  const path = await download.path();
-  await name.fill("Changed workflow");
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.locator('input[type="file"]').setInputFiles(path);
-  await expect(name).toHaveValue("Exported workflow");
-  await page.reload();
-  await expect(name).toHaveValue("Exported workflow");
+test("challenge goals are in settings, without workspace import or export buttons", async ({ page }) => {
+  await page.goto("/builder?tab=chat");
+  await expect(page.getByLabel("Max cost (USD)")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Export", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByLabel("Max cost (USD)").fill("5");
+  await page.getByLabel("Max model calls").fill("3");
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(page.getByLabel("Max model calls")).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await expect(page.getByLabel("Max cost (USD)")).toHaveValue("5");
+  await expect(page.getByLabel("Max model calls")).toHaveValue("3");
+  await expect(page.getByText(/do not stop execution or cap billing/)).toBeVisible();
 });
 
 test("model and custom block dialogs open and close", async ({ page }) => {

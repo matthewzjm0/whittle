@@ -1,5 +1,5 @@
 /* Artifacts dock — right column of the chat tab. */
-.panel { width: 420px; flex: none; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; }
+.panel { width: min(420px, 100%); flex: none; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; }
 .head { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
 .title { font-family: var(--serif); font-size: 15px; font-weight: 600; }
 .hint { color: var(--text-faint); font-size: 9px; letter-spacing: .4px; margin-left: auto; }

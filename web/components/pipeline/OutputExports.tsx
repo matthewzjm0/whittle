@@ -6,7 +6,7 @@ import { FileExportError, VISIBLE_DOWNLOAD_FORMATS } from "./file-export/model";
 import type { DownloadFormat } from "./file-export/model";
 import s from "./output-exports.module.css";
 
-export function OutputExports({ text, name, getSecrets }: { text: string; name: string; getSecrets: () => string[] }) {
+export function OutputExports({ text, name, getSecrets, htmlArtifact }: { text: string; name: string; getSecrets: () => string[]; htmlArtifact?: string }) {
   const [format, setFormat] = useState<DownloadFormat | "auto">("auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -46,10 +46,23 @@ export function OutputExports({ text, name, getSecrets }: { text: string; name: 
     setError(""); setNotice("");
     try {
       const { extractHtmlDocument } = await import("./html-preview");
-      const html = extractHtmlDocument(text);
+      const html = htmlArtifact ?? extractHtmlDocument(text);
       if (!html) { setError("No HTML found in this output. Ask for a single-file HTML game in a ```html code block, then run again."); return; }
       setPreview(html);
     } catch { setError("Unable to prepare the preview."); }
+  }
+  async function downloadHtml() {
+    if (!htmlArtifact) return;
+    setError(""); setNotice("");
+    try {
+      const { checkSecrets } = await import("./file-export/safety");
+      checkSecrets([htmlArtifact], getSecrets());
+      const url = URL.createObjectURL(new Blob([htmlArtifact], { type: "text/html;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url; link.download = "artifact.html"; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setNotice("Downloaded artifact.html.");
+    } catch { setError("Download blocked: content may contain credentials."); }
   }
   // The tab wrapper keeps the game in a sandboxed opaque-origin frame so it cannot read this app's storage.
   function openInNewTab() {
@@ -61,15 +74,20 @@ export function OutputExports({ text, name, getSecrets }: { text: string; name: 
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
   return <div className={s.controls}>
-    <label>Download as<select aria-label="Output file format" value={format} disabled={busy} onChange={(event) => setFormat(event.target.value as DownloadFormat | "auto")}><option value="auto">Auto detect</option>{VISIBLE_DOWNLOAD_FORMATS.map((value) => <option key={value} value={value}>{value === "md" ? "Markdown" : value.toUpperCase()}</option>)}</select></label>
-    <button type="button" disabled={!text.trim() || busy} onClick={() => void download()}>{busy ? "Preparing..." : "Download"}</button>
-    <button type="button" disabled={!text.trim()} onClick={() => void openPreview()}>Preview</button>
-    <button type="button" disabled={busy} onClick={() => void copyInstructions()}>Format for export</button>
+    {htmlArtifact ? <>
+      <button type="button" onClick={() => void openPreview()}>Preview HTML</button>
+      <button type="button" onClick={() => void downloadHtml()}>Download HTML</button>
+    </> : <>
+      <label>Download as<select aria-label="Output file format" value={format} disabled={busy} onChange={(event) => setFormat(event.target.value as DownloadFormat | "auto")}><option value="auto">Auto detect</option>{VISIBLE_DOWNLOAD_FORMATS.map((value) => <option key={value} value={value}>{value === "md" ? "Markdown" : value.toUpperCase()}</option>)}</select></label>
+      <button type="button" disabled={!text.trim() || busy} onClick={() => void download()}>{busy ? "Preparing..." : "Download"}</button>
+      <button type="button" disabled={!text.trim()} onClick={() => void openPreview()}>Preview</button>
+      <button type="button" disabled={busy} onClick={() => void copyInstructions()}>Format for export</button>
+    </>}
     {instructions && <textarea aria-label="Format for export instructions" readOnly rows={4} value={instructions} />}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {preview && createPortal(<div className={s.previewOverlay} role="dialog" aria-modal="true" aria-label="Playable preview" onClick={(event) => { if (event.target === event.currentTarget) setPreview(null); }}>
       <div className={s.previewDialog}>
-        <div className={s.previewBar}><span className={s.previewName}>{name}</span><span className={s.previewHint}>sandboxed · scripts on · storage off</span>
+        <div className={s.previewBar}><span className={s.previewName}>{name}</span><span className={s.previewHint}>sandboxed · scripts and network on</span>
           <span className={s.previewActions}><button type="button" onClick={openInNewTab}>Open in new tab</button><button type="button" onClick={() => setPreview(null)}>Close</button></span></div>
         <iframe className={s.previewFrame} title="Playable preview" sandbox="allow-scripts" srcDoc={preview} />
       </div>

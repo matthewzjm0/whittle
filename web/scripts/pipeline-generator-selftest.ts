@@ -19,7 +19,7 @@ export function registerPipelineGeneratorTests(test: (name: string, run: () => v
     assert.throws(() => pipelinePlanMessages(`task ${sol.apiKey}`, sol, [luna], models), /credentials/);
   });
 
-  test("generated linear plans bind delegated workers to the chosen orchestrator and worker pool", () => {
+  test("generated parallel plans create connected worker blocks and an assembler", () => {
     const source = JSON.stringify({ name: "Leibniz and Newton", steps: [
       { type: "delegated", label: "Research and design", prompt: "Research both claims and suggest a visual timeline.", maxWorkers: 2 },
       { type: "model", label: "Sol review", modelId: sol.id, prompt: "Review factual accuracy and balance." },
@@ -27,10 +27,9 @@ export function registerPipelineGeneratorTests(test: (name: string, run: () => v
     const pipeline = parseGeneratedPipeline(source, "Compare Leibniz and Newton.", sol, [luna], models);
     assert.equal(pipeline.name, "Leibniz and Newton");
     assert.equal(pipeline.input, "Compare Leibniz and Newton.");
-    assert.deepEqual(pipeline.graph.nodes.map((node) => node.type), ["start", "delegated", "model", "output"]);
+    assert.deepEqual(pipeline.graph.nodes.map((node) => node.modelMode), [undefined, "orchestrator", "worker", "worker", "assembler", undefined, undefined]);
     assert.equal(pipeline.graph.nodes[1].modelId, sol.id);
-    assert.deepEqual(pipeline.graph.nodes[1].workerModelIds, [luna.id]);
-    assert.equal(pipeline.graph.nodes[1].maxWorkers, 2);
+    assert.deepEqual(pipeline.graph.nodes.filter((node) => node.modelMode === "worker").map((node) => node.modelId), [luna.id, luna.id]);
     assert.ok(pipeline.graph.edges.every((edge) => edge.port === "out"));
     assert.equal(JSON.stringify(pipeline).includes(sol.apiKey!), false);
     assert.equal(JSON.stringify(pipeline).includes(luna.apiKey!), false);
@@ -74,14 +73,13 @@ export function registerPipelineGeneratorTests(test: (name: string, run: () => v
       { type: "delegated", label: "Workers", prompt: "Split independent tasks", maxWorkers: 2 },
       { type: "model", label: "Orchestrator review", modelId: sol.id, prompt: "Review all delegated results." },
     ] });
-    assert.equal(parseGeneratedPipeline(delegated, "Task", sol, [luna], models, 25).graph.nodes[1].maxWorkers, 2);
+    assert.equal(parseGeneratedPipeline(delegated, "Task", sol, [luna], models, 25).graph.nodes.filter((node) => node.modelMode === "worker").length, 2);
     assert.throws(() => parseGeneratedPipeline(delegated, "Task", sol, [luna], models, 0), /parallel preference is Series/);
   });
 
-  test("planner HTTP 401 explains transient key recovery without echoing credentials", () => {
+  test("planner HTTP 401 explains key recovery without echoing credentials", () => {
     const error = pipelinePlannerError("Model request failed (HTTP 401).", 502);
-    assert.match(error.message, /re-enter a valid key/);
-    assert.match(error.message, /memory only/);
+    assert.match(error.message, /enter a valid key/);
     assert.equal(error.message.includes(sol.apiKey!), false);
     assert.match(pipelinePlannerError(undefined, 401).message, /HTTP 401/);
   });

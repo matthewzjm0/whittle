@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from "react";
 import type { Artifact, ArtifactVersion } from "./studio-state";
+import { checkSecrets } from "./file-export/safety";
+import { hasLocalAssetReferences } from "./html-preview";
 import s from "./artifact-panel.module.css";
 
 /** Slugs an artifact title into a safe download filename stem. */
@@ -15,11 +17,12 @@ function formatWhen(at: number): string {
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
 
-export function ArtifactPanel({ artifacts, activeConversationId, onClose, onDelete }: {
+export function ArtifactPanel({ artifacts, activeConversationId, onClose, onDelete, getSecrets }: {
   artifacts: Artifact[];
   activeConversationId: string | null;
   onClose: () => void;
   onDelete: (id: string) => void;
+  getSecrets: () => string[];
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [requestedVersion, setRequestedVersion] = useState<number | null>(null);
@@ -56,6 +59,8 @@ export function ArtifactPanel({ artifacts, activeConversationId, onClose, onDele
 
   function download() {
     if (!selected || !shown) return;
+    try { checkSecrets([shown.text], getSecrets()); }
+    catch { setNotice("Download blocked: content may contain credentials."); return; }
     const type = selected.kind === "html" ? "text/html" : "text/plain";
     const url = URL.createObjectURL(new Blob([shown.text], { type }));
     const a = document.createElement("a");
@@ -77,7 +82,7 @@ export function ArtifactPanel({ artifacts, activeConversationId, onClose, onDele
   return <aside className={s.panel} aria-label="Artifacts">
     <div className={s.head}>
       <span className={s.title}>Artifacts</span>
-      <span className={s.hint}>sandboxed &middot; scripts on &middot; storage off</span>
+      <span className={s.hint}>sandboxed &middot; scripts and network on</span>
       <button className={s.close} onClick={onClose} aria-label="Close artifacts panel">&times;</button>
     </div>
     {!sorted.length ? <p className={s.empty}>No artifacts yet. A reply that contains a full HTML document is captured here automatically as a versioned artifact.</p> : <>
@@ -88,6 +93,7 @@ export function ArtifactPanel({ artifacts, activeConversationId, onClose, onDele
         </button>)}
       </div>
       {selected && shown && <>
+        {selected.kind === "html" && hasLocalAssetReferences(shown.text) && <p role="status">This HTML references separate local CSS or JavaScript files that are not included in this preview. Ask for a single HTML file with CSS and JavaScript embedded.</p>}
         {selected.versions.length > 1 && <div className={s.versions} role="group" aria-label="Artifact versions">
           {selected.versions.map((item, index) => <button key={item.createdAt} className={`${s.versionChip} ${(versionIndex ?? selected.versions.length - 1) === index ? s.versionActive : ""}`} onClick={() => { setRequestedVersion(index); setConfirming(null); setNotice(""); }}>
             v{index + 1}{index === selected.versions.length - 1 ? " (latest)" : ""}

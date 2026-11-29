@@ -1,5 +1,5 @@
 /* Whittle Studio — black / white / red. Tokens come from app/globals.css. */
-.studio { --border: var(--line); --dim: var(--text-dim); height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.5 var(--font-geist-sans), 'Segoe UI', sans-serif; }
+.studio { --border: var(--line); --dim: var(--text-dim); --font-geist-mono: var(--font-geist-sans); height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-geist-sans), 'Segoe UI', sans-serif; }
 .studio *, .modelDialog * { box-sizing: border-box; }
 .studio button, .modelDialog button { cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
 .studio button:disabled, .modelDialog button:disabled { opacity: .45; cursor: not-allowed; }
@@ -26,7 +26,7 @@
 .stopButton { color: var(--accent-text); border-color: #e5484d55; background: var(--accent-soft); }
 .stopButton:hover:not(:disabled) { color: #fff; background: var(--accent); border-color: var(--accent); }
 .body { display: flex; flex: 1; min-height: 0; position: relative; overflow: hidden; }
-.sidebar { width: 248px; flex: none; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow-y: auto; }
+.sidebar { width: 264px; flex: none; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow-y: auto; }
 .sidebarTitle { display: flex; justify-content: space-between; align-items: center; min-height: 62px; padding: 20px 20px 14px; font-weight: 600; font-size: 13px; }
 .sidebarTitle > span:first-child { font-family: var(--serif); font-size: 16px; font-weight: 600; letter-spacing: -.1px; }
 .kicker { color: var(--text-faint); font: 10px var(--font-geist-mono), monospace; }
@@ -100,9 +100,9 @@
 .deletePipelineButton { padding: 8px 10px; border: 1px solid #e5484d44; border-radius: 7px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px !important; }
 .deletePipelineButton:hover:not(:disabled) { background: var(--accent); color: #fff; border-color: var(--accent); }
 .runPanel { border-top: 1px solid var(--border); background: var(--panel); display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 16px 22px; flex: none; max-height: 230px; overflow: auto; }
-.field { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: #b9b9c0; font-size: 11px; }
+.field { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: #b9b9c0; font-size: 12px; }
 .field > span:first-child { font-weight: 550; }
-.field small { color: var(--text-faint); font-size: 10px; line-height: 1.7; font-weight: 400; }
+.field small { color: var(--text-faint); font-size: 11px; line-height: 1.7; font-weight: 400; }
 .field input, .field textarea, .field select { width: 100%; }
 .outputPanel { min-width: 0; }
 .outputHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
@@ -111,7 +111,7 @@
 .outputActions button { padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 5px; background: transparent; color: #b9b9c0; font: 9px var(--font-geist-mono), monospace; letter-spacing: .6px; }
 .outputActions button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .outputPanel pre { margin: 0; font: 11px/1.7 var(--font-geist-mono), monospace; color: #b9b9c0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow: auto; }
-.inspector { width: 290px; flex: none; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.inspector { width: 320px; flex: none; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .inspectorBody { padding: 5px 20px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
 .fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .workerModelChooser { display: grid; gap: 8px; color: #b9b9c0; font-size: 11px; }
@@ -154,6 +154,12 @@
 .validation .valid { color: var(--text); }
 .settingsSection { border-top: 1px solid var(--border); padding-top: 18px; }
 .stepOutput pre, .contextPreview pre { font: 11px/1.7 var(--font-geist-mono), monospace; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
+.workerInputs { display: grid; gap: 10px; border-top: 1px solid var(--border); padding-top: 18px; }
+.workerInputs > small { color: var(--text-faint); font-size: 11px; line-height: 1.5; }
+.workerInputEntry { padding: 12px; display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.workerInputEntry strong, .workerInputEntry summary { font-size: 12px; }
+.workerInputEntry summary { color: var(--accent-text); cursor: pointer; }
+.workerInputEntry pre { max-height: 300px; overflow: auto; margin: 6px 0; font: 11px/1.6 var(--font-geist-mono), monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .statusbar { flex: none; min-height: 30px; padding: 6px 18px; display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 10px; border-top: 1px solid var(--border); background: #0e0e10; }
 .statusbar > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .statusDot { width: 5px; height: 5px; flex: none; background: #f5f5f4; border-radius: 50%; }
@@ -179,6 +185,12 @@
 .chatDock { flex: 1; min-height: 0; display: flex; }
 .chatColumn { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .chatScroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 28px 24px; }
+.htmlArtifact { margin: 12px 0; max-width: 440px; padding: 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); }
+.htmlArtifact strong, .htmlArtifact small { display: block; }
+.htmlArtifact small { color: var(--text-dim); margin: 4px 0 8px; }
+.artifactSource { color: var(--text-dim); margin: 8px 0; }
+.artifactSource summary { cursor: pointer; }
+.artifactSource pre { max-height: 400px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chatWelcome { max-width: 530px; margin: 6vh auto 30px; }
 .welcomeMark { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line-strong); color: var(--accent-text); font: 400 30px var(--serif); border-radius: 9px; margin-bottom: 32px; }
 .chatWelcome h2 { font-family: var(--serif); font-size: clamp(28px, 3vw, 43px); line-height: 1.24; font-weight: 500; letter-spacing: -.5px; color: var(--text); margin: 16px 0; }
@@ -195,6 +207,11 @@
 .messageMeta button { margin-left: auto; border: 0; background: transparent; color: var(--text-faint); font-size: 10px; }
 .messageMeta button:hover:not(:disabled) { color: var(--text); }
 .messageText { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-size: 13px; }
+.messageText :global(.katex-display) { overflow-x: auto; overflow-y: hidden; }
+.mathTools { margin-top: 10px; color: var(--text-dim); font-size: 11px; }
+.mathButtons { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.mathButtons button { color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; cursor: pointer; }
+.mathPreview { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
 .usage { display: block; margin-top: 12px; color: var(--text-faint); font: 9px var(--font-geist-mono), monospace; }
 .thinking { max-width: 720px; margin: 0 auto 20px; color: var(--text-dim); font-size: 11px; display: flex; gap: 8px; align-items: center; }
 .thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: blink 1.2s infinite; }
@@ -273,11 +290,13 @@
   .inspector { width: 270px; position: absolute; right: 0; top: 0; bottom: 0; z-index: 25; box-shadow: -14px 0 30px #0006; }
 }
 @media (max-width: 760px) {
+  .chatDock { position: relative; }
+  .chatDock > aside { position: absolute; inset: 0; width: 100%; z-index: 10; }
   .header { min-height: 64px; height: auto; padding: 12px; gap: 12px; flex-wrap: wrap; }
   .brand { font-size: 15px; }
   .brandMark { width: 26px; height: 26px; font-size: 16px; }
   .brandDim { display: none; }
-  .headerActions { gap: 6px; }
+  .headerActions { gap: 6px; width: 100%; justify-content: flex-end; order: 3; }
   .headerActions button { padding: 7px 9px; font-size: 11px; }
   .tabs { order: 4; width: 100%; justify-content: center; }
   .tabs button { flex: 1; padding: 6px 14px; }

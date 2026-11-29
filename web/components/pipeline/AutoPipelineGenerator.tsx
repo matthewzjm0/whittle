@@ -59,7 +59,7 @@ export function AutoPipelineGenerator({ models, disabled, onAddModel, onGenerati
 
   return <details className={s.generator}>
     <summary>Generate pipeline from task</summary>
-    <p>The selected model designs a bounded pipeline. Choose an orchestrator and optional workers, then use the Series/Parallel slider to steer delegation. Review every generated step before running it; only selected models can be assigned.</p>
+    <p>The selected model designs a pipeline. Parallel steps become an Orchestrator, connected Worker blocks, and an Assembler. Review every generated step before running it; only selected models can be assigned.</p>
     {models.length === 0 ? <><p>Connect a model before generating a pipeline.</p><button type="button" onClick={onAddModel} disabled={disabled}>+ Add model</button></> : <fieldset disabled={disabled || generating}>
       <label>Task<textarea value={task} maxLength={LIMITS.inputChars} rows={4} placeholder="Describe the project and the result you want." onChange={(event) => setTask(event.target.value)} /></label>
       <label>Orchestrator<select value={orchestratorId} onChange={(event) => { const id = event.target.value; setOrchestratorId(id); setWorkerIds((previous) => previous.filter((workerId) => workerId !== id)); }}><option value="">Choose a model</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label>

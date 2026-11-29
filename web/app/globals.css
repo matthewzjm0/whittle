@@ -18,7 +18,7 @@
   --accent-hover: #f0565b;
   --accent-soft: rgba(229, 72, 77, 0.12);
   --accent-text: #ff8d90;
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --serif: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
 
 @theme inline {

@@ -44,7 +44,7 @@ export function saveArtifact(artifacts: readonly Artifact[], source: ArtifactSou
         versions: [version],
         updatedAt: version.createdAt,
       };
-  const next = existing ? artifacts.map((artifact) => artifact.id === existing.id ? saved : artifact) : [...artifacts, saved];
+  const next = [...artifacts.filter((artifact) => artifact.id !== existing?.id), saved];
   return { artifacts: clipArtifacts(next), artifact: saved, created: !existing };
 }
 

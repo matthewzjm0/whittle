@@ -4,10 +4,11 @@ export type ResponseMode = "minimal" | "detailed";
 export type OutputTokensMode = "auto" | "manual";
 
 export const AUTO_OUTPUT_TOKENS = { minimal: 512, detailed: 4096 } as const;
+export const AUTO_PIPELINE_OUTPUT_TOKENS = 4096;
 
 export function responseModeInstruction(mode: ResponseMode): string {
   return mode === "minimal"
-    ? "Response detail: Minimal. Give only the essential answer in a few concise sentences or bullets. Omit background and examples unless needed; retain necessary caveats."
+    ? "Response detail: Minimal. Keep explanations concise, but provide complete requested code and artifacts, including all functionality; never replace implementation with placeholders."
     : "Response detail: Detailed. Give a thorough, clearly structured answer with relevant context, examples, brief supporting rationale, and caveats. Avoid unsupported claims and repetition.";
 }
 
@@ -40,9 +41,9 @@ export function applyResponseModeToCustomBlocks(blocks: CustomBlockDefinition[],
     : block);
 }
 
-export function resolveOutputTokens(mode: OutputTokensMode, manualTokens: number, responseMode: ResponseMode, inputTokens: number, contextWindow?: number): number {
+export function resolveOutputTokens(mode: OutputTokensMode, manualTokens: number, responseMode: ResponseMode, inputTokens: number, contextWindow?: number, pipeline = false): number {
   if (mode === "manual") return manualTokens;
-  const target = AUTO_OUTPUT_TOKENS[responseMode];
+  const target = pipeline ? Math.min(AUTO_PIPELINE_OUTPUT_TOKENS, contextWindow === undefined ? AUTO_PIPELINE_OUTPUT_TOKENS : Math.max(1, Math.floor(contextWindow / 2))) : AUTO_OUTPUT_TOKENS[responseMode];
   if (contextWindow === undefined) return target;
   return Math.max(1, Math.min(target, Math.floor(contextWindow - inputTokens)));
 }

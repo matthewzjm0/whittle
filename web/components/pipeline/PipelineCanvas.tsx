@@ -20,7 +20,7 @@ const NODE_KINDS: Record<PipelineNode["type"], { label: string; mark: string; ca
   start: { label: "Start", mark: "GO", caption: "Entry point" },
   model: { label: "Model", mark: "AI", caption: "Model call" },
   agent: { label: "Agent", mark: "AGT", caption: "Tool loop" },
-  delegated: { label: "Delegated block", mark: "TEAM", caption: "AI-created workers" },
+  delegated: { label: "Model · Delegate", mark: "AI", caption: "Parallel workers" },
   condition: { label: "Condition", mark: "IF", caption: "Two branches" },
   check: { label: "Check", mark: "CHK", caption: "Test & loop" },
   variable: { label: "Set variable", mark: "x=", caption: "Assign a value" },
@@ -46,9 +46,20 @@ function delegationDetail(node: PipelineNode, models: StudioModel[]): string {
   return `${leaderLabel} · ${workerLabel} · validator ${validator?.name ?? "not set"} · up to ${node.maxWorkers ?? DEFAULT_DELEGATED_WORKERS}`;
 }
 
-function wirePath(from: { x: number; y: number }, to: { x: number; y: number }) {
+function wirePath(from: { x: number; y: number }, to: { x: number; y: number }, curve?: { x: number; y: number }) {
   const bend = Math.max(64, Math.abs(to.x - from.x) / 2);
-  return `M ${from.x} ${from.y} C ${from.x + bend} ${from.y}, ${to.x - bend} ${to.y}, ${to.x} ${to.y}`;
+  // Both control points share the offset, so the t=0.5 point of the curve moves 0.75x the offset.
+  const dx = curve?.x ?? 0;
+  const dy = curve?.y ?? 0;
+  return `M ${from.x} ${from.y} C ${from.x + bend + dx} ${from.y + dy}, ${to.x - bend + dx} ${to.y + dy}, ${to.x} ${to.y}`;
+}
+
+/** Where the draggable dot sits: on the curve itself, at t=0.5. */
+function wireHandle(from: { x: number; y: number }, to: { x: number; y: number }, curve?: { x: number; y: number }) {
+  return {
+    x: (from.x + to.x) / 2 + (curve?.x ?? 0) * 0.75,
+    y: (from.y + to.y) / 2 + (curve?.y ?? 0) * 0.75,
+  };
 }
 
 export function PipelineCanvas(props: {
@@ -74,6 +85,7 @@ export function PipelineCanvas(props: {
     offsetX: number;
     offsetY: number;
   } | null>(null);
+  const curveDragRef = useRef<{ id: string; pointerId: number } | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   // A pending connection can start from either side: output-first awaits an input,
   // input-first awaits an output (and either orientation removes an existing wire).
@@ -170,7 +182,7 @@ export function PipelineCanvas(props: {
     setSelectedEdgeId(edgeId);
     setAddOpen(false);
     clearPending();
-    setMessage("Connection selected. Use Delete to remove it.");
+    setMessage("Connection selected. Drag the dot to bend it; double-click the dot to straighten it.");
     onSelect(null);
   }
 
@@ -257,6 +269,57 @@ export function PipelineCanvas(props: {
     if (dragRef.current?.pointerId !== event.pointerId) return;
     dragRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+
+  // Wire bending: the dot is the curve's midpoint, so the stored offset is the desired dot position
+  // minus the chord midpoint, divided by 0.75 (the cubic's t=0.5 weight).
+  function curveEndpoints(edge: PipelineEdge) {
+    const from = nodesById.get(edge.from);
+    const to = nodesById.get(edge.to);
+    if (!from || !to) return undefined;
+    return { start: portPoint(from, edge.port), end: portPoint(to, "in") };
+  }
+
+  function startCurveDrag(event: PointerEvent<SVGCircleElement>, edge: PipelineEdge) {
+    if (event.button !== 0 || disabled) return;
+    event.stopPropagation();
+    curveDragRef.current = { id: edge.id, pointerId: event.pointerId };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function moveCurveDrag(event: PointerEvent<SVGCircleElement>) {
+    const drag = curveDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const edge = graph.edges.find((item) => item.id === drag.id);
+    const ends = edge && curveEndpoints(edge);
+    if (!edge || !ends) return;
+    const point = canvasPoint(event.clientX, event.clientY);
+    const snap = (value: number) => Math.abs(value) < 6 ? 0 : Math.max(-LIMITS.curveOffset, Math.min(LIMITS.curveOffset, Math.round(value)));
+    const x = snap((point.x - (ends.start.x + ends.end.x) / 2) / 0.75);
+    const y = snap((point.y - (ends.start.y + ends.end.y) / 2) / 0.75);
+    if (edge.curve?.x === x && edge.curve?.y === y) return;
+    onChange({ ...graph, edges: graph.edges.map((item) => item.id === edge.id ? { ...item, curve: { x, y } } : item) });
+  }
+
+  function endCurveDrag(event: PointerEvent<SVGCircleElement>) {
+    if (curveDragRef.current?.pointerId !== event.pointerId) return;
+    curveDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    setMessage("Wire adjusted. Double-click the dot to straighten it.");
+  }
+
+  function resetCurve(edge: PipelineEdge) {
+    if (disabled || !edge.curve) return;
+    onChange({ ...graph, edges: graph.edges.map((item) => item.id === edge.id ? { ...item, curve: undefined } : item) });
+    setMessage("Wire straightened.");
+  }
+
+  function nudgeCurve(edge: PipelineEdge, dx: number, dy: number) {
+    if (disabled) return;
+    const clamp = (value: number) => Math.max(-LIMITS.curveOffset, Math.min(LIMITS.curveOffset, value));
+    const next = { x: clamp((edge.curve?.x ?? 0) + dx), y: clamp((edge.curve?.y ?? 0) + dy) };
+    onChange({ ...graph, edges: graph.edges.map((item) => item.id === edge.id ? { ...item, curve: next } : item) });
   }
 
   function connect(to: PipelineNode) {
@@ -430,7 +493,12 @@ export function PipelineCanvas(props: {
     : message || (pendingNode ? (pending?.direction === "in"
       ? "Now click an output port to connect it, or to remove an existing wire between the two. Escape cancels."
       : "Choose an input port to connect. Escape cancels.")
-      : "Drag headers to move. Outputs connect to multiple inputs. Click either end of an existing wire again to remove it. Ctrl+wheel zooms. Delete removes a selection.");
+      : "Drag headers to move. Outputs connect to multiple inputs. Select a wire, then drag its dot to route it. Ctrl+wheel zooms. Delete removes a selection.");
+
+  const selectedWire = selectedEdge ? (() => {
+    const ends = curveEndpoints(selectedEdge);
+    return ends ? { edge: selectedEdge, handle: wireHandle(ends.start, ends.end, selectedEdge.curve) } : undefined;
+  })() : undefined;
 
   return (
     <section className={styles.canvas} aria-label="Pipeline canvas">
@@ -456,7 +524,7 @@ export function PipelineCanvas(props: {
               {addOpen && !disabled && (
                 <div className={styles.addPopover} id={`${id}-add`} aria-label="Add a block">
                   <span className={styles.popoverLabel}>Blocks</span>
-                    {(["start", "delegated", "agent", "condition", "variable", "output"] as const).map((type) => (
+                    {(["start", "agent", "condition", "variable", "output"] as const).map((type) => (
                     <button type="button" key={type} onClick={() => addBlock(type)}><span className={`${styles.menuMark} ${styles[type]}`} aria-hidden="true">{NODE_KINDS[type].mark}</span>{NODE_KINDS[type].label}</button>
                   ))}
                   <span className={styles.popoverLabel}>Your models</span>
@@ -525,7 +593,7 @@ export function PipelineCanvas(props: {
                 const from = nodesById.get(edge.from);
                 const to = nodesById.get(edge.to);
                 if (!from || !to) return null;
-                const path = wirePath(portPoint(from, edge.port), portPoint(to, "in"));
+                const path = wirePath(portPoint(from, edge.port), portPoint(to, "in"), edge.curve);
                 const isSelected = selectedEdge?.id === edge.id;
                 const color = edge.port === "pass" ? "#f5f5f4" : edge.port === "fail" ? "#e5484d" : "#a1a1a6";
                 return (
@@ -551,6 +619,35 @@ export function PipelineCanvas(props: {
                   </g>
                 );
               })}
+              {selectedWire && <g className={styles.wireHandleGroup}>
+                <circle
+                  className={styles.wireHandleHit}
+                  cx={selectedWire.handle.x}
+                  cy={selectedWire.handle.y}
+                  r={16}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Adjust connection route. Drag, or use the arrow keys. Double-click to straighten."
+                  onPointerDown={(event) => startCurveDrag(event, selectedWire.edge)}
+                  onPointerMove={moveCurveDrag}
+                  onPointerUp={endCurveDrag}
+                  onClick={(event) => event.stopPropagation()}
+                  onLostPointerCapture={() => { curveDragRef.current = null; }}
+                  onDoubleClick={(event) => { event.stopPropagation(); resetCurve(selectedWire.edge); }}
+                  onKeyDown={(event) => {
+                    const step = event.shiftKey ? 40 : 8;
+                    const move = event.key === "ArrowUp" ? [0, -step]
+                      : event.key === "ArrowDown" ? [0, step]
+                        : event.key === "ArrowLeft" ? [-step, 0]
+                          : event.key === "ArrowRight" ? [step, 0] : undefined;
+                    if (!move) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    nudgeCurve(selectedWire.edge, move[0], move[1]);
+                  }}
+                />
+                <circle className={styles.wireHandle} cx={selectedWire.handle.x} cy={selectedWire.handle.y} r={5} />
+              </g>}
               {pendingNode && pending && previewPoint && <path className={styles.pendingWire} d={pending.direction === "out" ? wirePath(portPoint(pendingNode, pending.port), previewPoint) : wirePath(portPoint(pendingNode, "in"), previewPoint)} />}
             </svg>
 
@@ -567,9 +664,9 @@ export function PipelineCanvas(props: {
                   : status === "failed" ? styles.statusFailed
                     : status === "stopped" ? styles.statusStopped : "";
               const statusLabel = status === "running" ? "Running" : status === "complete" ? "Done" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : "";
-              const detail = node.type === "model" ? model?.model || "Choose a model in the inspector"
+              const detail = node.type === "model" ? `${node.modelMode && node.modelMode !== "single" ? `${node.modelMode[0].toUpperCase()}${node.modelMode.slice(1)} · ` : ""}${model?.model || "Choose a model in the inspector"}`
                 : node.type === "agent" ? `${model?.model || "Choose a model in the inspector"} · up to ${node.maxSteps ?? 24} model calls`
-                : node.type === "delegated" ? delegationDetail(node, models)
+                : node.type === "delegated" ? `Delegate · ${delegationDetail(node, models)}`
                 : node.type === "custom" ? customBlock && customAction ? customAction.kind === "model"
                   ? `Custom model step · ${models.find((item) => item.id === customAction.modelId)?.name ?? "Model unavailable"}`
                   : customAction.kind === "template" ? "Custom text template"
@@ -584,7 +681,7 @@ export function PipelineCanvas(props: {
                 : node.type === "start" ? "The pipeline begins here"
                 : "Collect the final response";
               const customPrompt = customAction?.kind === "model" ? customAction.prompt : undefined;
-              const blockPrompt = (node.type === "model" || node.type === "agent") ? node.prompt : customPrompt;
+              const blockPrompt = (node.type === "model" || node.type === "agent" || node.type === "delegated") ? node.prompt : customPrompt;
               const preview = complete ? (outputs[node.id].replace(/\s+/g, " ").slice(0, 160) || "Empty output") : blockPrompt ? blockPrompt.replace(/\s+/g, " ").slice(0, 160) : kind.caption;
               const branching = node.type === "condition" || node.type === "check" || customAction?.kind === "check";
               const ports: (PipelineEdge["port"] | "in")[] = [

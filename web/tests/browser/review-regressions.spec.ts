@@ -1,0 +1,37 @@
+import { expect, test } from "@playwright/test";
+import { initialState } from "../../components/pipeline/studio-state";
+
+test("HTML replies create a mobile artifact", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = initialState();
+  state.models = [{ id: "m", name: "Fixture", model: "fixture", baseUrl: "https://example.com/v1", contextWindow: 8192, apiKey: "fixture-secret" }];
+  state.conversations = [{ id: "c", title: "Fixture", modelId: "m", pipelineId: null, system: "", historyLimit: 40, messages: [] }];
+  state.activeConversationId = "c";
+  await page.addInitScript((value) => localStorage.setItem("pipeline-studio.v1", JSON.stringify(value)), state);
+  await page.route("**/api/pipeline", (route) => route.fulfill({ json: { text: "Here is your game.\n```html\n<html><body>Playable</body></html>\n```\nEnjoy!" } }));
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("Make a game");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  const panel = page.getByRole("complementary", { name: "Artifacts" });
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  const box = await panel.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  await page.getByRole("button", { name: "Close artifacts panel" }).click();
+  const card = page.getByLabel("HTML artifact");
+  await expect(card).toBeVisible();
+  await expect(page.getByText("Here is your game.")).toBeVisible();
+  await expect(page.getByText("Enjoy!")).toBeVisible();
+  await expect(page.getByText("<html><body>Playable</body></html>")).not.toBeVisible();
+  await card.getByRole("button", { name: "Preview HTML" }).click();
+  await expect(page.getByRole("dialog", { name: "Playable preview" }).locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  await page.getByRole("dialog", { name: "Playable preview" }).getByRole("button", { name: "Close" }).click();
+  const htmlDownload = page.waitForEvent("download");
+  await card.getByRole("button", { name: "Download HTML" }).click();
+  const htmlFile = await htmlDownload;
+  expect(htmlFile.suggestedFilename()).toBe("artifact.html");
+  let html = "";
+  for await (const chunk of await htmlFile.createReadStream()) html += chunk.toString();
+  expect(html).toBe("<html><body>Playable</body></html>");
+});

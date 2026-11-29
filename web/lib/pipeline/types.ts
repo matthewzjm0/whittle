@@ -59,6 +59,8 @@ export interface PipelineNode {
   y: number;
   label: string;
   modelId?: string;
+  /** Model block role; omitted in older workspaces means a normal single model call. */
+  modelMode?: "single" | "orchestrator" | "worker" | "assembler";
   effort?: ReasoningEffort;
   workerModelIds?: string[];
   leaderAuto?: DelegationAuto;
@@ -92,6 +94,8 @@ export interface PipelineEdge {
   from: string;
   to: string;
   port: "out" | "pass" | "fail";
+  /** Visual-only control-point offset so crossing wires can be routed by hand. Ignored by the runner. */
+  curve?: { x: number; y: number };
 }
 
 export interface PipelineGraph {
@@ -140,7 +144,7 @@ export interface CustomHttpRequest {
 export type CustomHttp = (request: CustomHttpRequest) => Promise<string>;
 
 export type PipelineEvent = {
-  type: "node-start" | "node-complete" | "complete" | "error" | "node-iteration";
+  type: "node-start" | "node-complete" | "complete" | "error" | "node-iteration" | "worker-input";
   nodeId?: string;
   branchId?: string;
   output?: string;
@@ -150,6 +154,10 @@ export type PipelineEvent = {
   iteration?: number;
   /** Agent blocks only, for type "node-iteration": the tool name when a tool result is reported. */
   tool?: string;
+  /** Worker input events only: exact messages sent to the worker model, without credentials. */
+  messages?: Message[];
+  /** Worker input events only: the orchestrator's assignment to this worker. */
+  assignment?: string;
 };
 
 export interface CompletionResult {

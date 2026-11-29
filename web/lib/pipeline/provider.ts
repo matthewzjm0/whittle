@@ -199,16 +199,19 @@ export function createComplete(options: {
               try {
                 checkAbort(controller.signal);
                 let body: {
-                  choices?: Array<{ message?: { content?: unknown; tool_calls?: unknown } }>;
+                  choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown; tool_calls?: unknown } }>;
                   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown } | null;
                 };
                 try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
                 catch { throw new PipelineError("response", "invalid-json"); }
                 const message = body?.choices?.[0]?.message;
+                if (body?.choices?.[0]?.finish_reason === "length" || body?.choices?.[0]?.finish_reason === "content_filter") {
+                  throw new PipelineError("response", "incomplete-completion");
+                }
                 const toolCalls = tools ? parseWireToolCalls(message?.tool_calls) : undefined;
                 // A reply that only requests tools may carry null or empty content.
                 const text: unknown = toolCalls && (message?.content === null || message?.content === undefined) ? "" : message?.content;
-                if (typeof text !== "string") throw new PipelineError("response", "missing-text");
+                if (typeof text !== "string" || (!text.trim() && !toolCalls?.length)) throw new PipelineError("response", "missing-text");
                 if (text.length > LIMITS.textChars) throw new PipelineError("response", "oversized-text");
                 let completion = validateCompletion({ text, ...(toolCalls ? { toolCalls } : {}) });
                 if (body?.usage !== undefined) {
@@ -258,7 +261,7 @@ export async function discoverOpenAIModels(
   const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
   const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
   if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
-  const basePath = url.pathname.replace(/\/+$/, "");
+  const basePath = url.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
   const endpointPath = basePath.endsWith("/models") ? basePath : `${basePath}/models`;
   const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
   const controller = new AbortController();

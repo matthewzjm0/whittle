@@ -80,11 +80,11 @@ export function estimateRunCost(
     delegatedBlocks += 1;
     const { leader, workers, validator } = resolveDelegatedModels(node, models);
     const teamReserve = Math.min(outputReserve, DELEGATION_TEAM_OUTPUT_CAP);
-    const slots = Math.min(node.maxWorkers ?? DEFAULT_DELEGATED_WORKERS, workers.length);
+    const slots = workers.length ? node.maxWorkers ?? DEFAULT_DELEGATED_WORKERS : 0;
     const workerReserve = slots ? Math.max(1, Math.floor(DELEGATION_TEAM_OUTPUT_CAP / slots)) : 0;
     add(leader, node.prompt ?? "", Math.min(teamReserve, DELEGATION_PLANNER_OUTPUT_CAP));
     for (let index = 0; index < slots; index += 1) {
-      add(workers[index] ?? leader, node.prompt ?? "", Math.min(teamReserve, workerReserve));
+      add(workers[index % workers.length], node.prompt ?? "", Math.min(teamReserve, workerReserve));
       workerCalls += 1;
     }
     add(leader, node.prompt ?? "", teamReserve);
