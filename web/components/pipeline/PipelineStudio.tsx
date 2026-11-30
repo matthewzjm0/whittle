@@ -448,6 +448,15 @@ export function PipelineStudio() {
     setDraft(""); setError(""); setSidebarOpen(false); setTab("chat");
   }
 
+  /** Typing with no conversation selected starts one, so a first-time user can just type. */
+  function startConversationWith(text: string) {
+    if (busy || !ready) return;
+    if (state.conversations.length >= 100) { setError("Delete an older conversation before creating another (100 conversation limit)."); return; }
+    const next = newConversation(state.models[0]?.id);
+    setState((prev) => ({ ...prev, conversations: [next, ...prev.conversations], activeConversationId: next.id }));
+    setDraft(text); setError("");
+  }
+
   function settleRunningNodes(status: "failed" | "stopped") {
     runMetrics.finish(status);
     setNodeStatuses((previous) => {
@@ -776,6 +785,8 @@ export function PipelineStudio() {
       if (!keepPending) updateConversation({ pendingRun: undefined }, conversationId);
       backgroundRunRef.current = null; userStoppedRef.current = false;
       requestRef.current = null; setBusy(null); setActiveNodeId(undefined);
+      // Other conversations may also be waiting on background runs (for example from another tab): collect them next.
+      if (!keepPending) setTimeout(() => { void resumePendingRun(); }, 500);
     }
   });
 
@@ -1039,7 +1050,7 @@ export function PipelineStudio() {
               {conversation?.messages.at(-1)?.role === "user" && !busy && <button className={s.retryButton} disabled={chatPipelineUnsaved} onClick={() => void sendMessage(true)}>Retry last message</button>}
               <form className={s.composer} onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
                 {currentAttachments.length > 0 && <div className={s.attachmentRow} role="list">{currentAttachments.map((file, index) => <span key={`${file.name}:${index}`} className={s.attachmentChip} role="listitem" aria-label={file.name}><span className={s.attachmentName} title={`${file.text.length.toLocaleString()} characters of extracted text`}>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} disabled={!!busy || extractingFile} onClick={() => removeAttachment(index)}>&times;</button></span>)}</div>}
-                <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : "Create a conversation to start chatting"} value={draft} disabled={!conversation || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => setDraft(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
+                <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : state.models.length ? "Type to start a new conversation..." : "Add a model, then type to start chatting"} value={draft} disabled={!ready || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => { if (!conversation) startConversationWith(e.target.value); else setDraft(e.target.value); }} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
                 <input ref={attachmentRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" aria-label="Choose file for chat" hidden onChange={(event) => void attachFile(event.target.files?.[0])} />
                 <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} onClick={() => attachmentRef.current?.click()}>{extractingFile ? "Reading file..." : "Attach file"}</button>
                 <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} aria-expanded={showMath} onClick={() => setShowMath((open) => !open)}>Math</button>
