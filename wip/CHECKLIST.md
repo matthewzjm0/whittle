@@ -1,15 +1,12 @@
 # Next session checklist
 
-Remaining work. `share-codes.patch` is unfinished and untested. Delete this folder once everything is merged or dropped.
+Remaining work. Delete this folder once everything is done.
 
 ## Done
 - [x] Native Anthropic and Gemini providers, Web search and Fetch page blocks, resumable interrupted runs (merged; 324 self-tests, 34 browser tests). Not yet tried against the real Anthropic, Gemini, Brave or SearXNG services.
 
-## Requested next: pipeline usability
-- [ ] **Autosave pipelines** (Settings switch, on by default): debounce ~1s after user edits, mark saved. Imported/generated pipelines stay unsaved until edited or saved (review HTTP blocks first). Update the "chat refuses to send through an unsaved pipeline" browser test (turn autosave off there) and the ARCHITECTURE invariant.
-- [ ] **Pipeline tabs**: open pipelines as tabs above the canvas (unsaved dot, close button), remembered in workspace state (`openPipelineIds`, max ~12, validated on restore).
-- [ ] **Stars and search**: `starred` on SavedPipeline; starred sort first; search box filtering by name, block labels and prompts; optional quick-open popover in the tab strip.
-- [ ] **Packed share codes** (started: `wip/share-codes.patch` has `pipeline-pack.ts` with bounded inflate and AES-GCM encryption, plus the import hook; no UI or tests yet): `WHITTLE1.<base64url(deflate(json))>` via fflate (already a dependency), accepted by Paste/Import/CLI/MCP; optional password encryption `WHITTLE1E.` (PBKDF2-SHA256 + AES-GCM via WebCrypto) with a password prompt on import. "Copy share code" button next to Copy as text.
+- [x] Autosave, pipeline tabs, stars and search, share codes (merged).
+- [ ] Run the manual checks in `web/docs/manual-testing.md` (real providers, services, restart, plugin, mini PC).
 
 ## New feature: Coding agent block (after the three above)
 - [ ] One "Coding agent" custom block with a backend setting: **Claude Code** (`claude -p`, can call skills such as `/code-review`, `/security-review`) or **OpenCode** (`opencode run`, any provider/model). Verify each CLI's current non-interactive flags and JSON output first.

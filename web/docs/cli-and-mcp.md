@@ -174,6 +174,8 @@ The repository is also a Claude Code plugin marketplace. The plugin bundles the 
 
 Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
 
+Pipeline files can also be shared Markdown ("Copy as text") or a plain `WHITTLE1.` share code; both work wherever a `.whittle.json` file does. Encrypted `WHITTLE1E.` codes must be unlocked in the app.
+
 ## Safety notes
 
 - **Money.** Runs call paid models with your keys. The CLI applies only the caps you pass. The MCP server always applies default call and time caps because the caller is an automated agent.

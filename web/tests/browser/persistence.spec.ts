@@ -51,21 +51,24 @@ test("attached text is sent through a saved pipeline", async ({ page }) => {
 });
 
 test("edits survive switching, save and reload", async ({ page }) => {
+  // Autosave off: this checks that an unsaved draft stays unsaved across switching and reload.
+  await page.goto("/builder?tab=settings");
+  await page.getByRole("checkbox", { name: "Autosave pipelines" }).uncheck();
   await page.goto("/builder?tab=pipeline");
   const name = page.getByRole("textbox", { name: "Pipeline name" });
   await name.fill("First workflow");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "+ New pipeline" }).click();
   await name.fill("Second draft");
-  await page.getByRole("button", { name: /First workflow/ }).click();
+  await page.getByRole("button", { name: /^First workflow/ }).click();
   await expect(name).toHaveValue("First workflow");
-  await page.getByRole("button", { name: /Second draft/ }).click();
+  await page.getByRole("button", { name: /^Second draft/ }).click();
   await expect(name).toHaveValue("Second draft");
   await expect.poll(() => page.evaluate((storageKey) => JSON.parse(localStorage.getItem(storageKey) ?? '{"pipelines":[]}').pipelines.length, key)).toBe(2);
   await page.reload();
   await expect(name).toHaveValue("Second draft");
   await expect(page.getByText(/UNSAVED WORKFLOW/)).toBeVisible();
-  await page.getByRole("button", { name: /First workflow/ }).click();
+  await page.getByRole("button", { name: /^First workflow/ }).click();
   await expect(page.getByText(/SAVED WORKFLOW/)).toBeVisible();
 });
 
@@ -153,7 +156,10 @@ test("chat composer shows a rough run estimate for the selected pipeline", async
 });
 
 test("chat refuses to send through an unsaved pipeline", async ({ page }) => {
-  await page.goto("/builder?tab=pipeline");
+  // With autosave off, edits stay unsaved until Save is clicked.
+  await page.goto("/builder?tab=settings");
+  await page.getByRole("checkbox", { name: "Autosave pipelines" }).uncheck();
+  await page.getByRole("button", { name: "Pipelines", exact: true }).click();
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();

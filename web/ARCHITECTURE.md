@@ -17,7 +17,7 @@ This is a contributor map, not a product guide. For setup and user-facing behavi
 
 ## Invariants to preserve
 
-- Pipeline editing and chat are distinct sections. Chat executes a saved pipeline; do not silently run an unsaved editor graph.
+- Pipeline editing and chat are distinct sections. Chat executes a saved pipeline; do not silently run an unsaved editor graph. Autosave only saves the user's own edits (tracked by `userEditRef` in `PipelineStudio.tsx`); imported, pasted and generated pipelines must stay unsaved until the user edits or saves them.
 - API keys are held in live client state and sent only in the relevant request. `studio-state.ts` deliberately omits keys during serialization and strips them during restore. Never add credentials to local storage, exports, logs, or test fixtures with real secrets.
 - Pipeline requests pass through the same-origin, bounded-request validation in `lib/pipeline/http.ts` and `lib/pipeline/validation.ts`. Do not bypass these with direct provider calls from the browser.
 - File extraction is local, but sent message text is conversation content: it is persisted with the workspace and may be sent to configured model/HTTP endpoints after the user submits it.

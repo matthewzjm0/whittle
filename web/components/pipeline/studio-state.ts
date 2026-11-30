@@ -49,6 +49,12 @@ export function restoreRunSettings(value: unknown): RunSettings {
   return settings;
 }
 
+function restoreOpenPipelines(value: unknown, existing: Set<string>, active: string): string[] {
+  const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && existing.has(id)) : [];
+  const unique = [...new Set(ids)].slice(0, MAX_OPEN_PIPELINES);
+  return unique.length ? unique : [active];
+}
+
 function restorePendingRun(value: unknown): PendingRun | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const { runId, startedAt, pipelineName } = value as Record<string, unknown>;
@@ -56,7 +62,9 @@ function restorePendingRun(value: unknown): PendingRun | undefined {
     || typeof pipelineName !== "string" || pipelineName.length > 128) return undefined;
   return { runId, startedAt, pipelineName };
 }
-export type SavedPipeline = { id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean };
+export type SavedPipeline = { id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean; starred?: boolean };
+/** Most pipeline tabs kept open at once. */
+export const MAX_OPEN_PIPELINES = 12;
 export type CustomBlock = CustomBlockDefinition;
 export type ArtifactKind = "html" | "text";
 export type ArtifactVersion = { text: string; createdAt: number };
@@ -90,6 +98,10 @@ export type StudioState = {
   activeConversationId: string | null;
   artifacts: Artifact[];
   runSettings: RunSettings;
+  /** Pipelines open as tabs in the editor, in tab order. */
+  openPipelineIds: string[];
+  /** Save pipeline edits automatically shortly after they are made. */
+  autosavePipelines: boolean;
 };
 export const STORAGE_KEY = "pipeline-studio.v1";
 
@@ -105,7 +117,7 @@ function withoutApiKey<T extends { apiKey?: string }>(value: T): Omit<T, "apiKey
 
 export function initialState(): StudioState {
   const graph = defaultGraph();
-  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null, artifacts: [], runSettings: defaultRunSettings() };
+  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null, artifacts: [], runSettings: defaultRunSettings(), openPipelineIds: ["pipeline-default"], autosavePipelines: true };
 }
 
 export function newConversation(modelId = ""): Conversation {
@@ -215,7 +227,8 @@ export function restoreState(raw: string): StudioState {
   if (!Array.isArray(pipelines) || pipelines.length < 1 || pipelines.length > 100
     || !pipelines.every((pipeline) => pipeline && typeof pipeline.id === "string" && pipeline.id.length > 0 && pipeline.id.length <= 128
       && typeof pipeline.name === "string" && pipeline.name.length <= 100 && typeof pipeline.input === "string" && pipeline.input.length <= LIMITS.inputChars
-      && (pipeline.saved === undefined || typeof pipeline.saved === "boolean") && validGraph(pipeline.graph))
+      && (pipeline.saved === undefined || typeof pipeline.saved === "boolean")
+      && (pipeline.starred === undefined || typeof pipeline.starred === "boolean") && validGraph(pipeline.graph))
     || new Set(pipelines.map((pipeline) => pipeline.id)).size !== pipelines.length) throw new Error("Invalid saved pipelines.");
   const activePipelineId = pipelines.some((pipeline) => pipeline.id === parsed.activePipelineId)
     ? parsed.activePipelineId : pipelines[0].id;
@@ -267,5 +280,7 @@ export function restoreState(raw: string): StudioState {
     activeConversationId: conversations.some((c) => c.id === parsed.activeConversationId) ? parsed.activeConversationId : conversations[0]?.id ?? null,
     artifacts,
     runSettings: restoreRunSettings((parsed as { runSettings?: unknown }).runSettings),
+    openPipelineIds: restoreOpenPipelines((parsed as { openPipelineIds?: unknown }).openPipelineIds, pipelineIds, activePipelineId),
+    autosavePipelines: (parsed as { autosavePipelines?: unknown }).autosavePipelines !== false,
   };
 }

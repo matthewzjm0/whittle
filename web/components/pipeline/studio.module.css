@@ -341,3 +341,25 @@
   .customBlockAdd strong { font-size: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { .studio *, .studio *::before, .studio *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* Pipeline tabs, search and stars */
+.pipelineTabs { flex: none; display: flex; gap: 2px; padding: 8px 16px 0; overflow-x: auto; background: var(--bg); border-bottom: 1px solid var(--border); scrollbar-width: thin; }
+.pipelineTab { display: flex; align-items: center; max-width: 220px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; color: var(--text-dim); }
+.pipelineTab > button:first-child { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 8px 6px 8px 12px; background: transparent; border: 0; color: inherit; font-size: 12px; }
+.pipelineTab:hover { color: var(--text); background: var(--surface); }
+.pipelineTabActive { color: var(--text); background: var(--panel); border-color: var(--border); margin-bottom: -1px; }
+.tabName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabStar { color: #f5c451; font-size: 11px; }
+.tabDirty { color: var(--accent); font-size: 8px; }
+.tabClose { padding: 4px 8px 4px 2px; background: transparent; border: 0; color: var(--text-faint); font-size: 14px; line-height: 1; }
+.tabClose:hover:not(:disabled) { color: var(--text); }
+.pipelineSearch { display: flex; gap: 5px; margin: 8px 0 6px; }
+.pipelineSearch input { flex: 1; min-width: 0; height: 28px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--text); padding: 0 8px; font-size: 11px; }
+.pipelineSearch button { width: 28px; height: 28px; flex: none; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: #f5c451; font-size: 13px; }
+.pipelineSearch button[aria-pressed=true] { background: rgba(245, 196, 81, .14); border-color: rgba(245, 196, 81, .5); }
+.savedPipelineRow { display: flex; align-items: stretch; gap: 2px; min-width: 0; }
+.savedPipelineRow .savedPipeline { flex: 1; }
+.starButton { flex: none; width: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text-faint); font-size: 13px; }
+.starButton:hover { color: #f5c451; background: var(--surface); }
+.starred { color: #f5c451; }
+.pastePanel input { width: 100%; height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--text); padding: 0 8px; font-size: 11px; }

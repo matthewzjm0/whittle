@@ -25,10 +25,11 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY } from "./studio-state";
+import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY, MAX_OPEN_PIPELINES } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
+import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
@@ -68,6 +69,32 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
     case "search": return action.provider === "brave" ? "Brave Search" : `SearXNG · ${action.baseUrl}`;
     case "cost": return "Summarizes model usage costs accumulated so far";
   }
+}
+
+/** Adds tab ids (in order, without duplicates); beyond the limit the oldest tabs not being added are dropped. */
+function withTabs(open: string[], add: string[]): string[] {
+  const next = [...open];
+  for (const id of add) if (id && !next.includes(id)) next.push(id);
+  while (next.length > MAX_OPEN_PIPELINES) {
+    const drop = next.findIndex((id) => !add.includes(id));
+    if (drop < 0) break;
+    next.splice(drop, 1);
+  }
+  return next;
+}
+
+/** Text a pipeline can be found by: its name, block names, instructions and the custom blocks it uses. */
+function pipelineSearchText(pipeline: SavedPipeline, customBlocks: CustomBlockDefinition[]): string {
+  const blockNames = pipeline.graph.nodes.flatMap((node) => node.customBlockId ? [customBlocks.find((block) => block.id === node.customBlockId)?.name ?? ""] : []);
+  return [pipeline.name, ...pipeline.graph.nodes.flatMap((node) => [node.label, node.prompt ?? "", node.value ?? "", node.variable ?? ""]), ...blockNames].join("\n").toLowerCase();
+}
+
+/** Marks the active pipeline saved with the editor's current graph, name and input. */
+function saveActivePipeline(prev: StudioState): StudioState {
+  const active = prev.pipelines.find((pipeline) => pipeline.id === prev.activePipelineId);
+  if (!active || active.saved) return prev;
+  const name = prev.pipelineName.trim() || "Untitled pipeline";
+  return { ...prev, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, name, graph: prev.graph, input: prev.input, saved: true } : pipeline) };
 }
 
 /** Wall-clock time for event handlers (never called during render). */
@@ -126,6 +153,13 @@ export function PipelineStudio() {
   const attachmentRef = useRef<HTMLInputElement>(null);
   const pipelineImportRef = useRef<HTMLInputElement>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [pastePassword, setPastePassword] = useState("");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [sharePassword, setSharePassword] = useState("");
+  const [pipelineSearch, setPipelineSearch] = useState("");
+  const [starredOnly, setStarredOnly] = useState(false);
+  /** Set by user edits to the active pipeline; autosave only saves what the user changed, never fresh imports. */
+  const userEditRef = useRef(false);
   const [pasteText, setPasteText] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
@@ -190,9 +224,26 @@ export function PipelineStudio() {
     };
   }, []);
 
+  // Autosave: shortly after the user edits the active pipeline, save it. Imports and generated drafts stay
+  // unsaved until edited or saved by hand, so their HTTP blocks are reviewed before Chat can run them.
+  useEffect(() => {
+    if (!ready || !state.autosavePipelines || busy || !userEditRef.current) return;
+    const timer = setTimeout(() => {
+      userEditRef.current = false;
+      setState(saveActivePipeline);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [ready, busy, state.autosavePipelines, state.graph, state.pipelineName, state.input, state.activePipelineId]);
+
   const conversation = state.conversations.find((c) => c.id === state.activeConversationId);
   useEffect(() => { attachmentConversationRef.current = conversation?.id ?? null; }, [conversation?.id]);
   const activePipeline = state.pipelines.find((pipeline) => pipeline.id === state.activePipelineId) ?? state.pipelines[0];
+  const openTabs = withTabs(state.openPipelineIds, [state.activePipelineId])
+    .map((id) => state.pipelines.find((pipeline) => pipeline.id === id)).filter((pipeline): pipeline is SavedPipeline => !!pipeline);
+  const pipelineQuery = pipelineSearch.trim().toLowerCase();
+  const listedPipelines = state.pipelines
+    .filter((pipeline) => (!starredOnly || pipeline.starred) && (!pipelineQuery || pipelineSearchText(pipeline, state.customBlocks).includes(pipelineQuery)))
+    .sort((a, b) => Number(!!b.starred) - Number(!!a.starred));
   const chatPipeline = state.pipelines.find((pipeline) => pipeline.id === conversation?.pipelineId);
   const chatUsesPipeline = !!conversation?.pipelineId;
   const chatPipelineUnsaved = chatUsesPipeline && !!chatPipeline && !isPipelineSaved(chatPipeline);
@@ -246,6 +297,9 @@ export function PipelineStudio() {
   }
 
   function clearUndo() {
+    // Switching away saves pending edits now, instead of dropping the autosave that was about to happen.
+    if (userEditRef.current && state.autosavePipelines) setState(saveActivePipeline);
+    userEditRef.current = false;
     undoRef.current = [];
     undoCoalesceRef.current = false;
     setCanUndo(false);
@@ -256,6 +310,7 @@ export function PipelineStudio() {
     const previous = state.graph;
     if (graph !== previous) pushUndo(previous, previous.nodes.length === graph.nodes.length && previous.edges.length === graph.edges.length);
     runMetrics.clear();
+    userEditRef.current = true;
     setState((prev) => ({ ...prev, graph, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph, saved: false } : pipeline) }));
     setNodeStatuses({});
     setOutputs({});
@@ -349,15 +404,39 @@ export function PipelineStudio() {
   }
 
   function updatePipelineName(name: string) {
+    userEditRef.current = true;
     setState((prev) => ({ ...prev, pipelineName: name, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, name, saved: false } : pipeline) }));
   }
 
   function selectPipeline(pipeline: SavedPipeline) {
     if (busy || pipeline.id === state.activePipelineId) return;
     clearUndo();
-    setState((prev) => ({ ...prev, activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((prev) => ({ ...prev, activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, pipeline.id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false);
     setStatus(`Opened pipeline "${pipeline.name}".`);
+  }
+
+  /** Closes a pipeline tab (the pipeline itself is kept). Closing the active tab opens its neighbour. */
+  function closeTab(id: string) {
+    if (busy) return;
+    const tabs = openTabs.map((tab) => tab.id);
+    if (tabs.length <= 1) return;
+    const index = tabs.indexOf(id);
+    const remaining = tabs.filter((tabId) => tabId !== id);
+    if (id !== state.activePipelineId) {
+      setState((prev) => ({ ...prev, openPipelineIds: remaining }));
+      return;
+    }
+    const next = state.pipelines.find((pipeline) => pipeline.id === remaining[Math.max(0, index - 1)]);
+    if (!next) return;
+    clearUndo();
+    setState((prev) => ({ ...prev, activePipelineId: next.id, graph: next.graph, pipelineName: next.name, input: next.input, openPipelineIds: remaining }));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+  }
+
+  function toggleStar(id: string) {
+    setState((prev) => ({ ...prev, pipelines: prev.pipelines.map((pipeline) => pipeline.id === id ? { ...pipeline, starred: !pipeline.starred } : pipeline) }));
   }
 
   function createPipeline(duplicate = false) {
@@ -374,9 +453,11 @@ export function PipelineStudio() {
       };
     }
     const name = source ? `${source.name} copy` : `Pipeline ${state.pipelines.length + 1}`;
-    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: false };
+    // New and duplicated pipelines are the user's own work, so autosave keeps them saved; imports are reviewed first.
+    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: state.autosavePipelines };
     clearUndo();
-    setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(source ? `Created a copy of "${source.name}".` : "Created a new pipeline.");
   }
@@ -406,13 +487,42 @@ export function PipelineStudio() {
     }
   }
 
+  /** Copies a compact share code; with a password it is encrypted (AES-GCM) so only people with the password can open it. */
+  async function copyShareCode() {
+    if (!activePipeline) return;
+    try {
+      const fileText = pipelineFileText();
+      const code = sharePassword ? await encryptPipeline(fileText, sharePassword) : packPipeline(fileText);
+      try { await navigator.clipboard.writeText(code); }
+      catch { setError("The clipboard is unavailable in this browser. Use Copy as text or Export pipeline instead."); return; }
+      setShareOpen(false); setSharePassword(""); setError("");
+      setStatus(sharePassword
+        ? `Copied an encrypted share code for "${state.pipelineName.trim() || "Untitled pipeline"}". Send the password separately. API keys are not included.`
+        : `Copied a share code for "${state.pipelineName.trim() || "Untitled pipeline"}" (${code.length} characters). API keys are not included.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to create a share code.");
+    }
+  }
+
+  async function importPasted() {
+    const code = findShareCode(pasteText);
+    if (code?.encrypted) {
+      if (!pastePassword) { setError("This share code is password-protected. Enter its password."); return; }
+      try { importPipelineText(await unlockPipeline(pasteText, pastePassword)); setPastePassword(""); }
+      catch (e) { setError(e instanceof Error ? e.message : "Unable to open this share code."); }
+      return;
+    }
+    importPipelineText(pasteText);
+  }
+
   function importPipelineText(text: string) {
     if (busy) return;
     try {
       const result = importPipelineFile(text, state);
       clearUndo();
       setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
-        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input }));
+        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input,
+        openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, result.pipeline.id]) }));
       setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
       setPasteOpen(false); setPasteText("");
       const added = [
@@ -453,7 +563,8 @@ export function PipelineStudio() {
     const errors = validateGraph(pipeline.graph, state.models, state.customBlocks);
     if (errors.length) { setError(`Generated pipeline is not valid: ${errors.join(" ")}`); return false; }
     clearUndo();
-    setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, { ...pipeline, saved: false }], activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, { ...pipeline, saved: false }], activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(previous.openPipelineIds, [previous.activePipelineId, pipeline.id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(`Generated "${pipeline.name}". Review its steps before running it.`);
     return true;
@@ -950,6 +1061,9 @@ export function PipelineStudio() {
         onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
     </Field>
     <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
+    <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={!!busy}
+      onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
+    <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported and generated pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
     <fieldset className={s.settingsGroup} aria-label="Background runs">
       <legend>Background runs</legend>
       <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={!!busy}
@@ -1014,15 +1128,28 @@ export function PipelineStudio() {
             }} />
             <div className={s.pipelineLibrary}>
               <div className={s.sectionTitle}>Pipelines <span>{state.pipelines.length}</span></div>
-                <div className={s.savedPipelineList}>{state.pipelines.map((pipeline) => <button key={pipeline.id} className={`${s.savedPipeline} ${pipeline.id === (monitorChatPipeline?.id ?? state.activePipelineId) ? s.savedPipelineActive : ""}`} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)}>
-                 <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "delegated").length} delegated &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
-              </button>)}</div>
+              <div className={s.pipelineSearch}>
+                <input aria-label="Search pipelines" placeholder="Search names, blocks, prompts..." value={pipelineSearch} onChange={(e) => setPipelineSearch(e.target.value)} />
+                <button type="button" aria-pressed={starredOnly} aria-label="Show starred pipelines only" title="Show starred pipelines only" onClick={() => setStarredOnly((on) => !on)}>{starredOnly ? "\u2605" : "\u2606"}</button>
+              </div>
+              <div className={s.savedPipelineList}>{listedPipelines.map((pipeline) => <div key={pipeline.id} className={s.savedPipelineRow}>
+                <button className={`${s.savedPipeline} ${pipeline.id === (monitorChatPipeline?.id ?? state.activePipelineId) ? s.savedPipelineActive : ""}`} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)}>
+                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
+                </button>
+                <button type="button" className={`${s.starButton} ${pipeline.starred ? s.starred : ""}`} aria-pressed={!!pipeline.starred} aria-label={`${pipeline.starred ? "Unstar" : "Star"} ${pipeline.name || "Untitled pipeline"}`} onClick={() => toggleStar(pipeline.id)}>{pipeline.starred ? "\u2605" : "\u2606"}</button>
+              </div>)}
+              {listedPipelines.length === 0 && <p className={s.emptyNote}>{starredOnly && !pipelineQuery ? "No starred pipelines yet. Click a star to keep a pipeline at the top." : "No pipelines match this search."}</p>}</div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button><button disabled={!!busy || generatingPipeline || !ready} aria-expanded={shareOpen} onClick={() => setShareOpen((open) => !open)} title="Copy a compact share code, optionally password-encrypted">Share code</button></div>
+              {shareOpen && <div className={s.pastePanel}>
+                <input type="password" aria-label="Share code password" placeholder="Optional password (6+ characters) to encrypt" value={sharePassword} onChange={(e) => setSharePassword(e.target.value)} autoComplete="new-password" />
+                <div className={s.pipelineListActions}><button disabled={!!busy || (sharePassword.length > 0 && sharePassword.length < 6)} onClick={() => void copyShareCode()}>{sharePassword ? "Copy encrypted code" : "Copy share code"}</button><button onClick={() => { setShareOpen(false); setSharePassword(""); }}>Cancel</button></div>
+              </div>}
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json, .md or .txt file">Import pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} aria-expanded={pasteOpen} onClick={() => setPasteOpen((open) => !open)} title="Paste a shared pipeline (text or JSON)">Paste pipeline</button></div>
               {pasteOpen && <div className={s.pastePanel}>
-                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline (the whole message, or just its JSON)" value={pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => setPasteText(e.target.value)} rows={5} />
-                <div className={s.pipelineListActions}><button disabled={!pasteText.trim() || !!busy} onClick={() => importPipelineText(pasteText)}>Import pasted pipeline</button><button onClick={() => { setPasteOpen(false); setPasteText(""); }}>Cancel</button></div>
+                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline: the whole message, a share code, or its JSON" value={pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => setPasteText(e.target.value)} rows={5} />
+                {findShareCode(pasteText)?.encrypted && <input type="password" aria-label="Pasted share code password" placeholder="Password for this share code" value={pastePassword} onChange={(e) => setPastePassword(e.target.value)} autoComplete="off" />}
+                <div className={s.pipelineListActions}><button disabled={!pasteText.trim() || !!busy} onClick={() => void importPasted()}>Import pasted pipeline</button><button onClick={() => { setPasteOpen(false); setPasteText(""); setPastePassword(""); }}>Cancel</button></div>
               </div>}
               <input ref={pipelineImportRef} type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importPipeline(file); }} />
             </div>
@@ -1090,6 +1217,16 @@ export function PipelineStudio() {
               </fieldset>
             </div>
           </> : tab === "pipeline" ? <>
+            {!monitorChatPipeline && <div className={s.pipelineTabs} role="tablist" aria-label="Open pipelines">
+              {openTabs.map((pipeline) => <div key={pipeline.id} className={`${s.pipelineTab} ${pipeline.id === state.activePipelineId ? s.pipelineTabActive : ""}`}>
+                <button role="tab" aria-selected={pipeline.id === state.activePipelineId} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)} title={pipeline.name || "Untitled pipeline"}>
+                  {pipeline.starred && <span className={s.tabStar} aria-hidden="true">{"\u2605"}</span>}
+                  <span className={s.tabName}>{pipeline.name || "Untitled pipeline"}</span>
+                  {!isPipelineSaved(pipeline) && <span className={s.tabDirty} aria-label="unsaved">{"\u25cf"}</span>}
+                </button>
+                {openTabs.length > 1 && <button className={s.tabClose} disabled={!!busy || generatingPipeline} aria-label={`Close ${pipeline.name || "Untitled pipeline"} tab`} onClick={() => closeTab(pipeline.id)}>&times;</button>}
+              </div>)}
+            </div>}
             <div className={s.pageToolbar}>
               {monitorChatPipeline
                 ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorChatPipeline.name}</h1></div>

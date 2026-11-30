@@ -4,6 +4,7 @@ import type { CustomBlockDefinition, PipelineEdge, PipelineGraph, PipelineNode, 
 import { checkSecrets } from "./file-export/safety";
 import { FileExportError } from "./file-export/model";
 import { isValidSavedGraph } from "./studio-state";
+import { findShareCode, PipelinePackError, unpackPipeline } from "./pipeline-pack";
 import type { SavedPipeline } from "./studio-state";
 
 /**
@@ -89,6 +90,11 @@ export const PIPELINE_FENCE = "whittle-pipeline";
  * ```whittle-pipeline fenced block. Anything around the block is ignored, so a pasted message works as is.
  */
 export function extractPipelineJson(text: string): string {
+  const code = findShareCode(text);
+  if (code) {
+    try { return unpackPipeline(text); }
+    catch (error) { throw new PipelineFileError(error instanceof PipelinePackError ? error.message : "This share code is damaged."); }
+  }
   const trimmed = text.trim();
   if (trimmed.startsWith("{")) return trimmed;
   const fence = /(`{3,}|~{3,})[ \t]*whittle-pipeline[^\n]*\n([\s\S]*?)\n[ \t]*\1/i.exec(text);
@@ -246,7 +252,8 @@ export type ParsedPipelineFile = {
 export function parsePipelineFile(text: string): ParsedPipelineFile {
   if (text.length > PIPELINE_FILE_MAX_CHARS) throw new PipelineFileError("Pipeline file is larger than 2 MiB.");
   let parsed: unknown;
-  try { parsed = JSON.parse(extractPipelineJson(text)); } catch { throw new PipelineFileError("This file is not valid JSON."); }
+  const json = extractPipelineJson(text);
+  try { parsed = JSON.parse(json); } catch { throw new PipelineFileError("This file is not valid JSON."); }
   if (!record(parsed) || parsed.format !== PIPELINE_FILE_FORMAT) throw new PipelineFileError("This is not a Whittle pipeline file.");
   if (parsed.version !== PIPELINE_FILE_VERSION) throw new PipelineFileError(`Unsupported pipeline file version: ${String(parsed.version)}.`);
   const { pipeline } = parsed;

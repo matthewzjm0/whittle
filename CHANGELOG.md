@@ -11,6 +11,9 @@
 - **Pipeline files.** Export and import single pipelines as `.whittle.json` (never with API keys; export is blocked if a field looks like a credential).
 - **Headless CLI** (`whittle run`, `whittle validate`) and a **stdio MCP server** (`list_pipelines`, `validate_pipeline`, `run_pipeline`, `get_run`, `stop_run`) for `.whittle.json` files. See `web/docs/cli-and-mcp.md`.
 - Typing in the chat box with no conversation selected starts one.
+- **Pipeline tabs, stars and search.** Open pipelines stay as tabs; starred pipelines sort first; search covers names, block names, instructions and custom blocks.
+- **Autosave pipelines** (on by default): edits save after a short pause and when switching. Imported, pasted and generated pipelines stay unsaved for review.
+- **Share codes.** Compact `WHITTLE1.` codes, optionally password-encrypted (`WHITTLE1E.`, AES-256-GCM).
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
 - **Claude Code plugin** (this repo is a marketplace): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
