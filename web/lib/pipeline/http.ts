@@ -87,6 +87,9 @@ async function handleLibraryRequest(body: Record<string, unknown>, authority: st
   }
 }
 
+/** Handled by lib/server/schedules.ts (kept here so the schedule module loads only when needed). */
+const SCHEDULE_MODES = new Set(["schedule-list", "schedule-save", "schedule-delete", "schedule-run-now"]);
+
 const RUN_MODES = new Set(["run-start", "run-status", "run-list", "run-stop", "run-delete", "run-resume"]);
 
 /** Background-run API: start, resume, poll, list, stop and delete runs that outlive the request. */
@@ -216,6 +219,13 @@ export async function handlePipelineRequest(
     validateSameOrigin(request);
     checkAbort(request.signal);
     const raw = await readBody(request);
+    // Scheduled runs live in this server process; the first API request starts the scheduler (see schedules.ts).
+    void import("../server/schedules").then(({ ensureScheduler }) => ensureScheduler()).catch(() => {});
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && SCHEDULE_MODES.has((raw as { mode?: unknown }).mode as string)) {
+      const { handleScheduleRequest } = await import("../server/schedules");
+      const result = await handleScheduleRequest(raw as Record<string, unknown>);
+      return Response.json(result.data, { status: result.status, headers });
+    }
     if (raw && typeof raw === "object" && !Array.isArray(raw) && LIBRARY_MODES.has((raw as { mode?: unknown }).mode as string)) {
       const result = await handleLibraryRequest(raw as Record<string, unknown>, request.headers.get("host") ?? new URL(request.url).host);
       return Response.json(result.data, { status: result.status, headers });

@@ -292,13 +292,12 @@ export function createMcpHandlers(context: McpContext) {
     };
   }
 
-  async function run(argsValue: unknown) {
-    const args = record(argsValue);
-    if (args.input !== undefined && typeof args.input !== "string") throw new McpToolError("input must be a string.");
-    if (typeof args.input === "string" && args.input.length > LIMITS.inputChars) throw new McpToolError(`input is longer than ${LIMITS.inputChars} characters.`);
-    if (args.wait !== undefined && typeof args.wait !== "boolean") throw new McpToolError("wait must be true or false.");
-    const budget = budgetFrom(args);
-    const { file, pipeline } = await load(args.name);
+  /**
+   * Loads, validates and starts a library pipeline with keys from the server environment. Shared by run_pipeline
+   * and the server's scheduled runs (lib/server/schedules.ts) so both start runs the same way.
+   */
+  async function startLibraryRun(options: { name: unknown; input?: string; budget: RunBudget; webhookUrl?: string; requireKeys?: boolean }) {
+    const { file, pipeline } = await load(options.name);
     const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
     if (!report.ok) throw new McpToolError(`The pipeline is invalid: ${report.errors.join(" ")}`);
     if (report.agentBlocks && !context.config.agentTools) {
@@ -308,22 +307,37 @@ export function createMcpHandlers(context: McpContext) {
     if (context.manager && manager.running() >= RUN_LIMITS.concurrent - 1) {
       throw new McpToolError("The server is busy with other runs; one slot is kept free for the web app. Try again when a run finishes.");
     }
+    if (options.requireKeys && !report.keysAvailable) {
+      const missing = report.warnings.filter((warning) => /key/i.test(warning)).join(" ");
+      throw new McpToolError(`Missing API keys on the server. ${missing || "Set them in the server's environment."}`);
+    }
     const { models, customBlocks } = applyKeys(pipeline.models, pipeline.customBlocks, context.env);
     const webResearch = webResearchFromEnv(context.env);
     let summary: RunSummary;
     try {
       const request = validateRunStart({
         graph: pipeline.graph, models, customBlocks,
-        input: typeof args.input === "string" ? args.input : pipeline.input,
+        input: options.input ?? pipeline.input,
         maxOutputTokens: defaultOutputTokens(pipeline),
-        budget,
+        budget: options.budget,
         ...(webResearch ? { webResearch } : {}),
         pipelineName: report.name.slice(0, 128),
+        ...(options.webhookUrl ? { webhookUrl: options.webhookUrl } : {}),
       });
       summary = await manager.start(request);
     } catch (error) {
       throw new McpToolError(safeError(error).message);
     }
+    return { file, pipeline, report, summary };
+  }
+
+  async function run(argsValue: unknown) {
+    const args = record(argsValue);
+    if (args.input !== undefined && typeof args.input !== "string") throw new McpToolError("input must be a string.");
+    if (typeof args.input === "string" && args.input.length > LIMITS.inputChars) throw new McpToolError(`input is longer than ${LIMITS.inputChars} characters.`);
+    if (args.wait !== undefined && typeof args.wait !== "boolean") throw new McpToolError("wait must be true or false.");
+    const budget = budgetFrom(args);
+    const { file, pipeline, report, summary } = await startLibraryRun({ name: args.name, ...(typeof args.input === "string" ? { input: args.input } : {}), budget });
     // Forget labels of runs the manager has pruned from its bounded history.
     for (const id of names.keys()) if (!manager.get(id)) { names.delete(id); labelsByRun.delete(id); }
     names.set(summary.id, file);
@@ -396,7 +410,7 @@ export function createMcpHandlers(context: McpContext) {
     await Promise.all(running.map((id) => manager.settled(id)));
   }
 
-  return { listPipelines, validatePipeline: validate, runPipeline: run, getRun, stopRun, savePipeline, getPipeline, shutdown };
+  return { listPipelines, validatePipeline: validate, runPipeline: run, startLibraryRun, getRun, stopRun, savePipeline, getPipeline, shutdown };
 }
 
 export type McpHandlers = ReturnType<typeof createMcpHandlers>;

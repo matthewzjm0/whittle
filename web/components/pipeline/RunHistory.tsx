@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteBackgroundRun, formatRunDuration, getBackgroundRun, listBackgroundRuns, stopBackgroundRun } from "./background-run";
 import type { RunSummary } from "./background-run";
+import { Schedules } from "./Schedules";
 import s from "./run-history.module.css";
 
 const STATUS_LABEL: Record<RunSummary["status"], string> = {
@@ -116,6 +117,7 @@ export function RunHistory({ onOpenConversation, hasConversation, canResume, onR
         <button type="button" className={s.button} onClick={() => void refresh()}>Refresh</button>
       </div>
     </div>
+    <Schedules onRunStarted={() => void refresh()} />
     {error && <p className={s.error} role="alert">{error}</p>}
     {runs === null && !error && <p className={s.empty}>Loading run history…</p>}
     {runs !== null && runs.length === 0 && <p className={s.empty}>No background runs yet. Pipeline chats run in the background by default; their history will appear here.</p>}

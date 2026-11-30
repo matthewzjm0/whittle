@@ -134,6 +134,14 @@ Regex Checks accept fixed-width patterns of up to 256 characters. Groups, repeti
 
 Token estimates are conservative approximations, not a model-specific tokenizer. Actual input/output counts appear under replies when the provider returns them. Replies are displayed as plain text, preserving code and whitespace without executing model-generated HTML.
 
+## Schedules
+
+The **Runs** tab has a **Schedules** section for pipelines in the server's library (the folder agents see, `WHITTLE_PIPELINES_DIR`; add pipelines with **Publish to agents**). A schedule names a library pipeline, an optional input (empty uses the pipeline's saved input), a repeat (every day at HH:MM, weekdays at HH:MM, or every N hours from when the schedule was saved), an IANA time zone (default: the server's), limits and an optional completion webhook. A model-call limit and a time limit are required; a cost limit is optional. Scheduled runs use API keys from the server's environment, like agent runs, and appear in the run history with their cost and output.
+
+A firing is skipped, with the reason shown on the schedule, when the previous run of that schedule is still running, or the pipeline is missing, invalid or has no key on the server. **Run now** starts a run immediately without moving the next scheduled time. A firing missed while the server was down runs once at startup if it was due within the last hour; older ones are skipped. Times that do not exist on a daylight-saving change day run one hour later on the clock; repeated times run once, at the first occurrence.
+
+Schedules are saved in `WHITTLE_SCHEDULES_FILE`, else `schedules.json` beside `PIPELINE_RUNS_DIR` (locally `.pipeline-schedules.json`). The file holds webhook URLs and is written readable only by the server's user; the API never returns them. API modes: `schedule-list`, `schedule-save`, `schedule-delete`, `schedule-run-now`. The timer runs inside the server process, so schedules fire only while the server is running.
+
 ## Verification
 
 Run from this `web/` directory (the repository root has no package.json):

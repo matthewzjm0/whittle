@@ -45,6 +45,7 @@ import { registerConnectedWorkerTests } from "./connected-workers-selftest";
 import { registerNativeProviderTests } from "./native-providers-selftest";
 import { registerWebBlockTests } from "./web-blocks-selftest";
 import { registerModelToolsTests } from "./model-tools-selftest";
+import { registerScheduleTests } from "./schedules-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 import { fitChatContext } from "../components/pipeline/fit-chat-context";
 
@@ -78,6 +79,7 @@ registerConnectedWorkerTests(test);
 registerNativeProviderTests(test);
 registerWebBlockTests(test);
 registerModelToolsTests(test);
+registerScheduleTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {

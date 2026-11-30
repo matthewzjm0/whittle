@@ -112,6 +112,14 @@ Copy [`integrations/opencode/skills/whittle`](../../integrations/opencode/skills
 
 Runs that agents start show up in the web app's **Runs** tab, with their cost and output.
 
+## 6. Schedule runs (optional)
+
+To run a pipeline every morning at 7, open the **Runs** tab → **Schedules** → **New schedule**, choose a pipeline from the server's library (publish it first), set the time, time zone, limits (model calls and time are required, cost is optional) and, if you like, a webhook to call when each run finishes. Scheduled runs use the keys in `/etc/whittle/whittle.env`, so add the keys the pipeline needs there first; a firing without them is skipped and the schedule shows why. **Run now** is a quick way to check.
+
+- Schedules are stored in `/var/lib/whittle/schedules.json` (beside the run history; set `WHITTLE_SCHEDULES_FILE` in `whittle.env` to move it). It contains webhook URLs, so it is readable only by the `whittle` user; include it in backups.
+- The scheduler runs inside the Whittle service and starts with it; the systemd service keeps it running. If the server was off at a scheduled time, the run happens once at startup if it was due within the last hour, otherwise it waits for the next time.
+- A firing is skipped if the previous run of that schedule is still going.
+
 ## Everyday operations
 
 | Task | Command (as root in the container) |
@@ -120,7 +128,7 @@ Runs that agents start show up in the web app's **Runs** tab, with their cost an
 | Restart after editing settings | `systemctl restart whittle` |
 | Update to the latest code | `bash /opt/whittle/deploy/proxmox/update.sh` |
 | Change the token (signs everyone out) | edit `WHITTLE_ACCESS_TOKEN` in `/etc/whittle/whittle.env`, restart, update your agents |
-| Back up | `/var/lib/whittle` (pipelines, run history) and `/etc/whittle/whittle.env`; or Proxmox's container backup |
+| Back up | `/var/lib/whittle` (pipelines, run history, schedules) and `/etc/whittle/whittle.env`; or Proxmox's container backup |
 
 Updating restarts the service; background runs in progress come back as interrupted and can be resumed from the conversation or the Runs tab.
 
