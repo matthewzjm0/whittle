@@ -1,6 +1,7 @@
 // Pure API key resolution for headless runs. Keys come from the environment only, never from a
 // pipeline file or the command line, and are never printed: reports carry variable names only.
 import type { CustomBlockDefinition, StudioModel } from "../lib/pipeline/types";
+import { actionTakesApiKey } from "../lib/pipeline/web";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -123,7 +124,8 @@ export function applyKeys(models: StudioModel[], customBlocks: CustomBlockDefini
   });
   const keyedBlocks = customBlocks.map(({ apiKey: _discarded, ...block }) => {
     void _discarded;
-    if (block.action.kind !== "http") return block;
+    // HTTP API blocks and Brave web search blocks take WHITTLE_BLOCK_KEY_<ID>.
+    if (!actionTakesApiKey(block.action)) return block;
     const found = resolveBlockKey(block, env);
     report.blocks.push({
       id: block.id, name: block.name, candidate: blockKeyVar(block.id),

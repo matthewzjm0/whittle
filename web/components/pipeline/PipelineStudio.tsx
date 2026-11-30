@@ -48,6 +48,8 @@ function customBlockKind(block: CustomBlockDefinition) {
     case "template": return "Text template";
     case "math": return "Number operation";
     case "http": return "HTTP API";
+    case "fetch": return "Fetch page";
+    case "search": return "Web search";
     case "cost": return "Cost so far";
   }
 }
@@ -60,6 +62,8 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
     case "math": return `${action.operation} ${action.operand}`;
     case "check": return `${CHECK_OPERATOR_LABELS[action.operator]}${action.value ? ` ${action.value}` : ""}${action.retries ? ` · ${action.retries} retries` : ""}`;
     case "http": return `${action.method} ${action.url}`;
+    case "fetch": return `GET ${action.urlTemplate ?? "{{value}}"}`;
+    case "search": return action.provider === "brave" ? "Brave Search" : `SearXNG · ${action.baseUrl}`;
     case "cost": return "Summarizes model usage costs accumulated so far";
   }
 }
@@ -990,7 +994,7 @@ export function PipelineStudio() {
               <p className={s.customBlockHint}>Build reusable model, text, math, API, or cost steps. Model prompts do not browse automatically; HTTP blocks call only the API you configure.</p>
               {state.customBlocks.map((block) => <div className={s.customBlockRow} key={block.id}>
                 <button className={s.customBlockAdd} title={`Add ${block.name} block`} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "custom", customBlockId: block.id, label: block.name }))} onClick={() => addCustomBlock(block)}>
-                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "check" ? "CHK" : block.action.kind === "http" ? "API" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
+                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "check" ? "CHK" : block.action.kind === "http" ? "API" : block.action.kind === "fetch" ? "GET" : block.action.kind === "search" ? "WEB" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
                 </button>
                 <button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit custom block ${block.name}`} onClick={() => setCustomBlockEditor(block.id)}>Edit</button>
               </div>)}

@@ -673,6 +673,8 @@ export function PipelineCanvas(props: {
                     : customAction.kind === "math" ? `Custom math · ${customAction.operation} ${customAction.operand}`
                       : customAction.kind === "check" ? `Custom check · ${CHECK_OPERATOR_LABELS[customAction.operator]} ${customAction.value ? `"${customAction.value.slice(0, 80)}"` : "..."} · fail loops`
                         : customAction.kind === "http" ? `Custom API · ${customAction.method} ${customAction.url}`
+                        : customAction.kind === "fetch" ? `Fetch page · GET ${customAction.urlTemplate ?? "{{value}}"}`
+                        : customAction.kind === "search" ? `Web search · ${customAction.provider === "brave" ? "Brave Search" : "SearXNG"}`
                           : "Custom cost summary"
                   : "Definition unavailable"
                 : node.type === "condition" ? `${node.condition === "not-contains" ? "Does not contain" : node.condition === "equals" ? "Equals" : "Contains"} ${node.value ? `"${node.value.slice(0, 80)}"` : "..."}`

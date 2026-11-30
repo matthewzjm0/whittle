@@ -40,6 +40,7 @@ import { registerArtifactTests } from "./artifact-selftest";
 import { registerReviewRegressionTests } from "./review-regression-selftest";
 import { registerConnectedWorkerTests } from "./connected-workers-selftest";
 import { registerNativeProviderTests } from "./native-providers-selftest";
+import { registerWebBlockTests } from "./web-blocks-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 import { fitChatContext } from "../components/pipeline/fit-chat-context";
 
@@ -68,6 +69,7 @@ registerArtifactTests(test);
 registerReviewRegressionTests(test);
 registerConnectedWorkerTests(test);
 registerNativeProviderTests(test);
+registerWebBlockTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {

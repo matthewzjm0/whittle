@@ -1,4 +1,4 @@
-import { LIMITS } from "../../lib/pipeline";
+import { FETCH_DEFAULT_MAX_CHARS, LIMITS, SEARCH_DEFAULT_COUNT } from "../../lib/pipeline";
 import { validateCustomBlocks, validateModels } from "../../lib/pipeline/validation";
 import type { CustomBlockDefinition, PipelineEdge, PipelineGraph, PipelineNode, StudioModel } from "../../lib/pipeline";
 import { checkSecrets } from "./file-export/safety";
@@ -110,6 +110,18 @@ function quote(text: string, max = 600): string {
   return clipped.split("\n").map((line) => `   > ${line}`).join("\n");
 }
 
+/** One-line description of a custom block action for the share summary; names every host it contacts. */
+function describeBlockAction(action: CustomBlockDefinition["action"]): string {
+  switch (action.kind) {
+    case "http": return `http ${action.method} ${action.url}`;
+    case "fetch": return `fetch page: GET ${action.urlTemplate ?? "{{value}}"}, up to ${action.maxChars ?? FETCH_DEFAULT_MAX_CHARS} characters`;
+    case "search": return action.provider === "brave"
+      ? `web search via Brave Search (api.search.brave.com, needs your API key), ${action.count ?? SEARCH_DEFAULT_COUNT} results`
+      : `web search via SearXNG at ${action.baseUrl}, ${action.count ?? SEARCH_DEFAULT_COUNT} results`;
+    default: return action.kind;
+  }
+}
+
 /**
  * A shareable, human-readable version of a pipeline file: a Markdown summary of the steps, wiring and
  * required models, followed by the exact data in a ```whittle-pipeline block that Whittle imports.
@@ -126,7 +138,7 @@ export function createPipelineMarkdown(fileText: string): string {
     const model = node.modelId ? models.get(node.modelId) : undefined;
     if (model) lines.push(`   - Model: ${model.name} (\`${model.model}\`)`);
     const block = node.customBlockId ? blocks.get(node.customBlockId) : undefined;
-    if (block) lines.push(`   - Custom block: ${block.name} (${block.action.kind}${block.action.kind === "http" ? ` ${block.action.method} ${block.action.url}` : ""})`);
+    if (block) lines.push(`   - Custom block: ${block.name} (${describeBlockAction(block.action)})`);
     if (node.condition || node.checkOperator) lines.push(`   - Test: ${node.condition ?? node.checkOperator}${node.value ? ` "${node.value}"` : ""}`);
     if (node.variable) lines.push(`   - Variable: ${node.variable}`);
     const next = graph.edges.filter((edge) => edge.from === node.id)
@@ -150,7 +162,7 @@ export function createPipelineMarkdown(fileText: string): string {
     ...steps,
     "",
     ...(needed.length ? ["## Models needed", "", ...needed, ""] : []),
-    ...(file.customBlocks.length ? ["## Custom blocks", "", ...file.customBlocks.map((block) => `- ${block.name} (${block.action.kind})`), ""] : []),
+    ...(file.customBlocks.length ? ["## Custom blocks", "", ...file.customBlocks.map((block) => `- ${block.name} (${describeBlockAction(block.action)})`), ""] : []),
     "## Pipeline data",
     "",
     "Keep this block intact; Whittle reads it when you paste or import.",
