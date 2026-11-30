@@ -13,6 +13,7 @@
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
 - **Claude Code plugin** (this repo is a marketplace): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
+- **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.
 
 ### Changed
 - Licensed under Apache-2.0 from this release on. v0.1.0 and v0.2.0 remain MIT.

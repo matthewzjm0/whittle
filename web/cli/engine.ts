@@ -67,6 +67,7 @@ export type ValidationReport = {
   warnings: string[];
   blocks: number;
   agentBlocks: number;
+  /** Reachable custom blocks that make network requests (HTTP API, Fetch page, Web search). */
   httpBlocks: number;
   models: Array<{ id: string; name: string; model: string; host: string; keyAvailable: boolean; keyVariable?: string }>;
   /** True when every model that is not on this machine has a key in the environment. */
@@ -84,8 +85,10 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
   const reachable = errors.length ? [] : reachableNodes(pipeline.graph);
   if (reachable.some((node) => node.type === "delegated")) errors.push(new PipelineError("legacyTeam").message);
   const agentBlocks = reachable.filter((node) => node.type === "agent").length;
+  // Every custom block that makes network requests: HTTP API, Fetch page and Web search.
+  const networkKinds = new Set(["http", "fetch", "search"]);
   const httpBlocks = reachable.filter((node) => node.type === "custom"
-    && pipeline.customBlocks.find((block) => block.id === node.customBlockId)?.action.kind === "http").length;
+    && networkKinds.has(pipeline.customBlocks.find((block) => block.id === node.customBlockId)?.action.kind ?? "")).length;
   const { report } = applyKeys(pipeline.models, pipeline.customBlocks, env);
   const warnings: string[] = [];
   for (const model of report.models) {

@@ -6,6 +6,7 @@ import { LIMITS, PipelineError } from "./limits";
 import { isDelegationAuto } from "./delegation";
 import { checkInputProblems, isCheckOperator } from "./check";
 import { parseCustomEndpoint, parseEndpoint } from "./endpoint";
+import { FETCH_MAX_MAX_CHARS, FETCH_MIN_MAX_CHARS, SEARCH_MAX_COUNT, WEB_TEMPLATE_CHARS } from "./web";
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -159,6 +160,21 @@ function validateCustomAction(value: unknown): asserts value is CustomAction {
     parseCustomEndpoint(value.url);
   } else if (value.kind === "cost") {
     if (!keys(value, ["kind"])) throw new PipelineError("custom");
+  } else if (value.kind === "fetch") {
+    if (!keys(value, ["kind", "urlTemplate", "maxChars"])
+      || !optionalText(value.urlTemplate, WEB_TEMPLATE_CHARS)
+      || !(value.maxChars === undefined || integer(value.maxChars, FETCH_MIN_MAX_CHARS, FETCH_MAX_MAX_CHARS))) {
+      throw new PipelineError("custom");
+    }
+  } else if (value.kind === "search") {
+    if (!keys(value, ["kind", "provider", "queryTemplate", "count", "baseUrl"])
+      || !["searxng", "brave"].includes(value.provider as string)
+      || !optionalText(value.queryTemplate, WEB_TEMPLATE_CHARS)
+      || !(value.count === undefined || integer(value.count, 1, SEARCH_MAX_COUNT))
+      || (value.provider === "searxng" ? !text(value.baseUrl, 2048, 1) : value.baseUrl !== undefined)) {
+      throw new PipelineError("custom");
+    }
+    if (value.provider === "searxng") parseEndpoint(value.baseUrl as string);
   } else {
     throw new PipelineError("custom");
   }
@@ -176,10 +192,14 @@ export function validateCustomBlocks(value: unknown): asserts value is CustomBlo
     }
     validateCustomAction(block.action);
     if (block.apiKey !== undefined) {
+      // Only HTTP API blocks and Brave web search carry a (memory-only) key.
       const action = block.action as CustomAction;
-      if (action.kind !== "http") throw new PipelineError("custom");
-      const authHeader = (action.authHeader ?? "Authorization").toLowerCase();
-      if (action.headers && Object.keys(action.headers).some((name) => name.toLowerCase() === authHeader)) throw new PipelineError("custom");
+      if (action.kind === "http") {
+        const authHeader = (action.authHeader ?? "Authorization").toLowerCase();
+        if (action.headers && Object.keys(action.headers).some((name) => name.toLowerCase() === authHeader)) throw new PipelineError("custom");
+      } else if (!(action.kind === "search" && action.provider === "brave")) {
+        throw new PipelineError("custom");
+      }
     }
     ids.add(block.id);
   }

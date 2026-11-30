@@ -124,7 +124,11 @@ export type CustomAction =
       authPrefix?: string;
       headers?: Record<string, string>;
     }
-  | { kind: "cost" };
+  | { kind: "cost" }
+  /** GET one web page through the guarded transport; urlTemplate defaults to the incoming value. */
+  | { kind: "fetch"; urlTemplate?: string; maxChars?: number }
+  /** Web search; baseUrl is required for SearXNG and absent for Brave (which uses the block's apiKey). */
+  | { kind: "search"; provider: "searxng" | "brave"; queryTemplate?: string; count?: number; baseUrl?: string };
 
 export interface CustomBlockDefinition {
   id: string;

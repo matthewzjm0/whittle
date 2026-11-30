@@ -447,7 +447,7 @@ export async function* runPipeline(options: {
             : action.operation === "multiply" ? current * action.operand : current / action.operand;
         if (!Number.isFinite(result)) throw new PipelineError("math");
         value = String(result);
-      } else if (action?.kind === "http") {
+      } else if (action?.kind === "http" || action?.kind === "fetch" || action?.kind === "search") {
         if (!customHttp || !definition) throw new PipelineError("customProvider");
         value = await customHttp({ definition, input, value, variables, signal });
         checkAbort(signal);

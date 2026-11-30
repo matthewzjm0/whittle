@@ -16,3 +16,4 @@ export { BUDGET_LIMITS, callCost, validateRunBudget, withRunBudget } from "./bud
 export type { BudgetSpend, BudgetedRun, RunBudget } from "./budget";
 export type { ModelCall } from "./reach";
 export type { RunEstimate } from "./estimate";
+export { actionTakesApiKey, FETCH_DEFAULT_MAX_CHARS, FETCH_MAX_MAX_CHARS, FETCH_MIN_MAX_CHARS, SEARCH_DEFAULT_COUNT, SEARCH_MAX_COUNT, WEB_TEMPLATE_CHARS } from "./web";
