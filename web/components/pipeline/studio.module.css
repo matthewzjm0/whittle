@@ -365,3 +365,8 @@
 .starButton:hover { color: #f5c451; background: var(--surface); }
 .starred { color: #f5c451; }
 .pastePanel input { width: 100%; height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--text); padding: 0 8px; font-size: 11px; }
+
+.backupActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.restorePreview { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 12px; }
+.restorePreview ul { margin: 0; padding-left: 18px; color: var(--text-dim); }
+.restorePreview small { color: var(--text-dim); line-height: 1.6; }

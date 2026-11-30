@@ -20,7 +20,7 @@ The Anthropic and Google Gemini presets have an optional **Custom base URL** (co
 
 Model discovery follows pagination (Anthropic `has_more`/`last_id`, Gemini `nextPageToken`, and OpenAI-compatible lists that return `has_more`/`last_id`) for at most 10 pages and 1,000 models. All pages share one request timeout, use the same guarded connection, and a failed page fails the whole discovery.
 
-Model API keys, chats, model metadata, custom block settings, and pipelines are saved unencrypted in this browser. Custom HTTP API and Brave Search keys remain in page memory and must be re-entered after reloading. Full workspace import and export is not available yet, but single pipelines can be exported and imported (see below); clearing browser data removes the saved workspace.
+Model API keys, chats, model metadata, custom block settings, and pipelines are saved unencrypted in this browser. Custom HTTP API and Brave Search keys remain in page memory and must be re-entered after reloading. **Settings → Workspace backup** downloads the whole workspace (pipelines, chats, models, custom blocks, artifacts, settings; never API keys) and restores it after a preview; single pipelines can also be exported and imported (see below). Clearing browser data removes the saved workspace.
 
 Loopback model, custom HTTP, Fetch page and SearXNG endpoints, including local OpenAI-compatible servers and a SearXNG on the same machine, are disabled by default. On a trusted local server only, set `PIPELINE_ALLOW_LOOPBACK=true` before starting Next. For example, in PowerShell:
 

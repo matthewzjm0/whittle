@@ -1,5 +1,8 @@
 "use client";
 
+import { useRef, useState } from "react";
+import { applyWorkspaceBackup, backupFileName, createWorkspaceBackup, readWorkspaceBackup } from "./workspace-backup";
+import type { BackupSummary } from "./workspace-backup";
 import { defaultWebResearch, webResearchProblem } from "./web-research-settings";
 import type { WebResearchSetting } from "./web-research-settings";
 import type { Dispatch, SetStateAction } from "react";
@@ -20,6 +23,43 @@ type SettingsViewProps = {
 /** The Settings tab: workspace-wide run settings. */
 export function SettingsView({ state, setState, busy, setError }: SettingsViewProps) {
   const web = state.webResearch ?? defaultWebResearch();
+  const restoreRef = useRef<HTMLInputElement>(null);
+  const [pendingRestore, setPendingRestore] = useState<{ state: StudioState; summary: BackupSummary } | null>(null);
+  const [backupNote, setBackupNote] = useState("");
+
+  function downloadBackup() {
+    try {
+      const secrets = [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : [])
+        .concat(state.webResearch?.apiKey ? [state.webResearch.apiKey] : []);
+      const text = createWorkspaceBackup(state, secrets);
+      const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url; link.download = backupFileName(); link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setError(""); setBackupNote("Backup downloaded. It contains your pipelines, chats and settings, but no API keys.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The backup could not be created.");
+    }
+  }
+
+  async function chooseRestore(file: File | undefined) {
+    if (!file) return;
+    try {
+      setPendingRestore(readWorkspaceBackup(await file.text()));
+      setError(""); setBackupNote("");
+    } catch (e) {
+      setPendingRestore(null);
+      setError(e instanceof Error ? e.message : "This backup could not be read.");
+    }
+  }
+
+  function confirmRestore() {
+    if (!pendingRestore || busy) return;
+    const restored = pendingRestore.state;
+    setState((previous) => applyWorkspaceBackup(previous, restored));
+    setPendingRestore(null);
+    setBackupNote("Workspace restored. Models without a key in this browser need their API keys added again.");
+  }
   function updateWeb(patch: Partial<WebResearchSetting>) {
     setState((previous) => {
       const next: WebResearchSetting = { ...(previous.webResearch ?? defaultWebResearch()), ...patch };
@@ -58,6 +98,29 @@ export function SettingsView({ state, setState, busy, setError }: SettingsViewPr
     <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={busy}
       onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
     <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
+    <fieldset className={s.settingsGroup} aria-label="Workspace backup">
+      <legend>Workspace backup</legend>
+      <small className={s.settingsNote}>Everything in this browser (pipelines, chats, models, custom blocks, artifacts and settings) in one file, for safekeeping or moving to another browser or the mini PC. API keys are never included.</small>
+      <div className={s.backupActions}>
+        <button type="button" className={s.ghostButton} disabled={busy} onClick={downloadBackup}>Download backup</button>
+        <button type="button" className={s.ghostButton} disabled={busy} onClick={() => restoreRef.current?.click()}>Restore from backup</button>
+        <input ref={restoreRef} type="file" accept=".json,application/json" hidden aria-label="Choose workspace backup" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void chooseRestore(file); }} />
+      </div>
+      {pendingRestore && <div className={s.restorePreview} role="region" aria-label="Restore preview">
+        <strong>Replace this workspace with the backup{pendingRestore.summary.exportedAt ? ` from ${new Date(pendingRestore.summary.exportedAt).toLocaleString()}` : ""}?</strong>
+        <ul>
+          <li>{pendingRestore.summary.pipelines} pipelines (now {state.pipelines.length})</li>
+          <li>{pendingRestore.summary.conversations} conversations (now {state.conversations.length})</li>
+          <li>{pendingRestore.summary.models} models, {pendingRestore.summary.customBlocks} custom blocks, {pendingRestore.summary.artifacts} artifacts</li>
+        </ul>
+        <small>Everything currently in this browser is replaced. Download a backup first if you might want it back. Keys for models that are also here are kept; others must be added again.</small>
+        <div className={s.backupActions}>
+          <button type="button" className={s.primaryButton} disabled={busy} onClick={confirmRestore}>Replace workspace</button>
+          <button type="button" className={s.ghostButton} onClick={() => setPendingRestore(null)}>Cancel</button>
+        </div>
+      </div>}
+      {backupNote && <small className={s.settingsNote} aria-live="polite">{backupNote}</small>}
+    </fieldset>
     <fieldset className={s.settingsGroup} aria-label="Web research">
       <legend>Web research</legend>
       <small className={s.settingsNote}>Lets Model blocks search the web and read pages on their own when they need information. Turn it off per block under Tools. Each search and page counts toward run limits.</small>
