@@ -384,130 +384,119 @@ export function createComplete(options: {
   };
 }
 
+/** Parses one page of an OpenAI-compatible GET /models reply. */
+function parseOpenAIModels(raw: unknown): ModelChoice[] {
+  const data = (raw as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data) || data.length > LIMITS.modelChoices) throw new PipelineError("response");
+  const choices: ModelChoice[] = [];
+  const ids = new Set<string>();
+  for (const item of data as Array<Record<string, unknown> | null>) {
+    if (!item || typeof item.id !== "string" || !item.id.trim() || item.id.length > 256 || /[\x00-\x1f\x7f]/.test(item.id)) continue;
+    const id = item.id.trim();
+    if (ids.has(id)) continue;
+    const name = typeof item.name === "string" && item.name.trim() && item.name.length <= 256 && !/[\x00-\x1f\x7f]/.test(item.name)
+      ? item.name.trim() : id;
+    ids.add(id);
+    const choice: ModelChoice = { id, name };
+    const limit = item.context_length;
+    if (Number.isSafeInteger(limit) && (limit as number) > 0 && (limit as number) <= LIMITS.contextTokens) choice.contextWindow = limit as number;
+    choices.push(choice);
+  }
+  return choices;
+}
+
+/** A pagination cursor from a provider reply: a short printable string, otherwise there is no further page. */
+function pageCursor(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 2048 && /^[\x21-\x7e]+$/.test(value) ? value : undefined;
+}
+
+/** `has_more` + `last_id` (Anthropic, and OpenAI-compatible lists that paginate the same way). */
+function afterIdCursor(raw: unknown): string | undefined {
+  const body = raw as { has_more?: unknown; last_id?: unknown } | null;
+  return body?.has_more === true ? pageCursor(body.last_id) : undefined;
+}
+
+function withQuery(path: string, name: string, value: string): string {
+  return `${path}${path.includes("?") ? "&" : "?"}${name}=${encodeURIComponent(value)}`;
+}
+
+/**
+ * Discover model IDs with the route native to the connection's API (OpenAI-compatible when absent).
+ * Pagination is followed for at most LIMITS.modelDiscoveryPages pages and LIMITS.modelChoices models
+ * in total. Every page goes through the same guarded transport, and all pages share one timeout budget.
+ */
+export async function discoverModels(
+  connection: ModelConnection,
+  signal: AbortSignal,
+  options: { resolve?: Resolver; timeoutMs?: number; allowLoopback?: boolean } = {},
+): Promise<ModelChoice[]> {
+  checkAbort(signal);
+  validateModelConnection(connection);
+  const url = parseEndpoint(connection.baseUrl);
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
+  if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
+  let firstPath: string;
+  let headers: Record<string, string>;
+  let parse: (raw: unknown) => ModelChoice[];
+  let cursorParam: string;
+  let cursorOf: (raw: unknown) => string | undefined;
+  if (connection.api === "anthropic") {
+    firstPath = `${anthropicPath(url.pathname, "models")}?limit=1000`;
+    headers = anthropicHeaders(connection.apiKey);
+    parse = parseAnthropicModels;
+    cursorParam = "after_id";
+    cursorOf = afterIdCursor;
+  } else if (connection.api === "gemini") {
+    firstPath = geminiModelsPath(url.pathname);
+    headers = geminiHeaders(connection.apiKey);
+    parse = parseGeminiModels;
+    cursorParam = "pageToken";
+    cursorOf = (raw) => pageCursor((raw as { nextPageToken?: unknown } | null)?.nextPageToken);
+  } else {
+    const basePath = url.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+    firstPath = basePath.endsWith("/models") ? basePath : `${basePath}/models`;
+    headers = connection.apiKey ? { Authorization: `Bearer ${connection.apiKey}` } : {};
+    parse = parseOpenAIModels;
+    cursorParam = "after";
+    cursorOf = afterIdCursor;
+  }
+  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
+  const deadline = Date.now() + timeoutMs;
+  const choices: ModelChoice[] = [];
+  const ids = new Set<string>();
+  const seenCursors = new Set<string>();
+  let path: string | undefined = firstPath;
+  for (let page = 0; path && page < LIMITS.modelDiscoveryPages && choices.length < LIMITS.modelChoices; page += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new PipelineError("timeout");
+    const body = await requestJson({ url, method: "GET", signal, resolve: options.resolve, timeoutMs: remaining, path, headers });
+    let pageChoices: ModelChoice[];
+    try { pageChoices = parse(body); }
+    catch { throw new PipelineError("response"); }
+    for (const choice of pageChoices) {
+      if (choices.length >= LIMITS.modelChoices) break;
+      if (ids.has(choice.id)) continue;
+      ids.add(choice.id);
+      choices.push(choice);
+    }
+    const cursor = cursorOf(body);
+    // A repeated cursor ends discovery instead of looping.
+    path = cursor && !seenCursors.has(cursor) ? withQuery(firstPath, cursorParam, cursor) : undefined;
+    if (cursor) seenCursors.add(cursor);
+  }
+  return choices;
+}
+
 /** Discover a provider's model IDs via its OpenAI-compatible GET /models route. */
 export async function discoverOpenAIModels(
   connection: ModelConnection,
   signal: AbortSignal,
   options: { resolve?: Resolver; timeoutMs?: number; allowLoopback?: boolean } = {},
 ): Promise<ModelChoice[]> {
-  checkAbort(signal);
-  validateModelConnection(connection);
-  const url = parseEndpoint(connection.baseUrl);
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-  const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
-  if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
-  const basePath = url.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
-  const endpointPath = basePath.endsWith("/models") ? basePath : `${basePath}/models`;
-  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
-  const controller = new AbortController();
-  let timedOut = false;
-  const onAbort = () => controller.abort();
-  signal.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  let rejectAbort: (() => void) | undefined;
-  try {
-    const aborted = new Promise<never>((_, reject) => {
-      rejectAbort = () => reject(new PipelineError(timedOut ? "timeout" : "cancelled"));
-      controller.signal.addEventListener("abort", rejectAbort, { once: true });
-    });
-    const operation = async (): Promise<ModelChoice[]> => {
-      const pinned = await resolveEndpoint(url, options.resolve);
-      checkAbort(controller.signal);
-      return new Promise<ModelChoice[]>((resolve, reject) => {
-        const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
-        const headers: Record<string, string> = { Host: url.host, Accept: "application/json", "Accept-Encoding": "identity" };
-        if (connection.apiKey) headers.Authorization = `Bearer ${connection.apiKey}`;
-        const request = transport({
-          hostname: pinned.address,
-          family: pinned.family,
-          port: url.port || (url.protocol === "https:" ? 443 : 80),
-          path: endpointPath,
-          method: "GET",
-          headers,
-          agent: false,
-          ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
-          signal: controller.signal,
-          maxHeaderSize: 16_384,
-        }, (response) => {
-          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
-            reject(new PipelineError("provider", `HTTP ${response.statusCode}`)); response.destroy(); return;
-          }
-          const declaredSize = Number(response.headers["content-length"]);
-          if (declaredSize > LIMITS.providerBytes
-            || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
-            reject(new PipelineError("response")); response.destroy(); return;
-          }
-          const chunks: Buffer[] = [];
-          let size = 0;
-          response.on("data", (chunk: Buffer) => {
-            size += chunk.length;
-            if (size > LIMITS.providerBytes) { reject(new PipelineError("response")); response.destroy(); }
-            else chunks.push(chunk);
-          });
-          response.on("error", () => reject(new PipelineError("provider")));
-          response.on("aborted", () => reject(new PipelineError("provider")));
-          response.on("end", () => {
-            try {
-              checkAbort(controller.signal);
-              const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-              if (!Array.isArray(body?.data) || body.data.length > LIMITS.modelChoices) throw new PipelineError("response");
-              const choices: ModelChoice[] = [];
-              const ids = new Set<string>();
-              for (const item of body.data) {
-                if (!item || typeof item.id !== "string" || !item.id.trim() || item.id.length > 256 || /[\x00-\x1f\x7f]/.test(item.id)) continue;
-                const id = item.id.trim();
-                if (ids.has(id)) continue;
-                const name = typeof item.name === "string" && item.name.trim() && item.name.length <= 256 && !/[\x00-\x1f\x7f]/.test(item.name)
-                  ? item.name.trim() : id;
-                ids.add(id);
-                const choice: ModelChoice = { id, name };
-                if (Number.isSafeInteger(item.context_length) && item.context_length > 0
-                  && item.context_length <= LIMITS.contextTokens) choice.contextWindow = item.context_length;
-                choices.push(choice);
-              }
-              resolve(choices);
-            } catch (error) { reject(error instanceof PipelineError ? error : new PipelineError("response")); }
-          });
-        });
-        request.on("error", () => reject(new PipelineError("provider")));
-        request.end();
-      });
-    };
-    const models = await Promise.race([operation(), aborted]);
-    checkAbort(signal);
-    return models;
-  } catch (error) {
-    if (signal.aborted) throw new PipelineError("cancelled");
-    if (timedOut) throw new PipelineError("timeout");
-    throw safeError(error);
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", onAbort);
-    if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
-  }
-}
-
-/** Discover model IDs with the route native to the connection's API (OpenAI-compatible when absent). */
-export async function discoverModels(
-  connection: ModelConnection,
-  signal: AbortSignal,
-  options: { resolve?: Resolver; timeoutMs?: number; allowLoopback?: boolean } = {},
-): Promise<ModelChoice[]> {
-  if (connection.api !== "anthropic" && connection.api !== "gemini") return discoverOpenAIModels(connection, signal, options);
-  checkAbort(signal);
-  validateModelConnection(connection);
-  const url = parseEndpoint(connection.baseUrl);
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-  const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
-  if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
-  const anthropic = connection.api === "anthropic";
-  const body = await requestJson({
-    url, method: "GET", signal, resolve: options.resolve, timeoutMs: options.timeoutMs,
-    path: anthropic ? `${anthropicPath(url.pathname, "models")}?limit=1000` : geminiModelsPath(url.pathname),
-    headers: anthropic ? anthropicHeaders(connection.apiKey) : geminiHeaders(connection.apiKey),
-  });
-  try { return anthropic ? parseAnthropicModels(body) : parseGeminiModels(body); }
-  catch { throw new PipelineError("response"); }
+  const { api: _ignored, ...openAi } = connection;
+  void _ignored;
+  return discoverModels(openAi, signal, options);
 }
 
 export const completeOpenAI: Complete = createComplete();

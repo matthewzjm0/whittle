@@ -14,6 +14,8 @@ export const LIMITS = {
   customHeaders: 8,
   customHeaderValueChars: 1024,
   modelChoices: 1000,
+  /** Pages followed during model discovery (the total is still capped by modelChoices). */
+  modelDiscoveryPages: 10,
   messages: 256,
   inputChars: 524_288,
   textChars: 1_048_576,

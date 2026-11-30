@@ -425,4 +425,104 @@ export function registerNativeProviderTests(test: Test): void {
     assert.deepEqual(resolveModelKey({ id: "c", baseUrl: "https://api.anthropic.com" }, { ANTHROPIC_API_KEY: "anthropic-placeholder", OPENAI_API_KEY: "other" }),
       { key: "anthropic-placeholder", variable: "ANTHROPIC_API_KEY" });
   });
+
+  test("model discovery follows Anthropic has_more/last_id and Gemini nextPageToken pages", async () => {
+    await withFixture([
+      { body: { data: [{ id: "a-one" }, { id: "a-two" }], has_more: true, last_id: "a-two" } },
+      { body: { data: [{ id: "a-two" }, { id: "a-three" }], has_more: false, last_id: "a-three" } },
+      { body: { models: [{ name: "models/g-one", supportedGenerationMethods: ["generateContent"] }], nextPageToken: "tok/1+" } },
+      { body: { models: [{ name: "models/g-two", supportedGenerationMethods: ["generateContent"] }] } },
+      { body: { data: [{ id: "c-one" }], has_more: true, last_id: "c-one" } },
+      { body: { data: [{ id: "c-two" }] } },
+    ], async (base, captured) => {
+      assert.deepEqual((await discoverModels({ baseUrl: base, apiKey: KEY, api: "anthropic" }, signal, { allowLoopback: true })).map((m) => m.id), ["a-one", "a-two", "a-three"]);
+      assert.deepEqual(captured.slice(0, 2).map((r) => r.url), ["/v1/models?limit=1000", "/v1/models?limit=1000&after_id=a-two"]);
+      assert.deepEqual((await discoverModels({ baseUrl: base, apiKey: KEY, api: "gemini" }, signal, { allowLoopback: true })).map((m) => m.id), ["g-one", "g-two"]);
+      assert.deepEqual(captured.slice(2, 4).map((r) => r.url), ["/v1beta/models?pageSize=1000", "/v1beta/models?pageSize=1000&pageToken=tok%2F1%2B"]);
+      assert.equal(captured[3].headers["x-goog-api-key"], KEY);
+      assert.deepEqual((await discoverModels({ baseUrl: `${base}/v1`, apiKey: KEY }, signal, { allowLoopback: true })).map((m) => m.id), ["c-one", "c-two"]);
+      assert.deepEqual(captured.slice(4).map((r) => r.url), ["/v1/models", "/v1/models?after=c-one"]);
+      for (const record of captured) noKeyIn(record);
+    });
+  });
+
+  test("model discovery pagination is capped by page count, model count and repeated cursors", async () => {
+    const endless = Array.from({ length: 12 }, (_, page) => ({ body: { data: [{ id: `p${page}` }], has_more: true, last_id: `p${page}` } }));
+    await withFixture(endless, async (base, captured) => {
+      const found = await discoverModels({ baseUrl: base, apiKey: KEY, api: "anthropic" }, signal, { allowLoopback: true });
+      assert.equal(found.length, 10);
+      assert.equal(captured.length, 10);
+    });
+    const page = (offset: number) => Array.from({ length: 600 }, (_, i) => ({ name: `models/m${offset + i}`, supportedGenerationMethods: ["generateContent"] }));
+    await withFixture([
+      { body: { models: page(0), nextPageToken: "next" } },
+      { body: { models: page(600), nextPageToken: "more" } },
+      { body: { models: page(1200) } },
+    ], async (base, captured) => {
+      const found = await discoverModels({ baseUrl: base, apiKey: KEY, api: "gemini" }, signal, { allowLoopback: true });
+      assert.equal(found.length, 1000);
+      assert.equal(captured.length, 2);
+    });
+    await withFixture([
+      { body: { models: [{ name: "models/x", supportedGenerationMethods: ["generateContent"] }], nextPageToken: "same" } },
+      { body: { models: [{ name: "models/y", supportedGenerationMethods: ["generateContent"] }], nextPageToken: "same" } },
+      { body: { models: [] } },
+    ], async (base, captured) => {
+      assert.deepEqual((await discoverModels({ baseUrl: base, api: "gemini" }, signal, { allowLoopback: true })).map((m) => m.id), ["x", "y"]);
+      assert.equal(captured.length, 2);
+    });
+    // A failing later page fails discovery with a sanitized error instead of returning a partial list.
+    await withFixture([
+      { body: { data: [{ id: "a" }], has_more: true, last_id: "a" } },
+      { status: 500, body: { error: "upstream detail" } },
+    ], async (base) => {
+      await assert.rejects(discoverModels({ baseUrl: base, apiKey: KEY, api: "anthropic" }, signal, { allowLoopback: true }), (error: Error) => !error.message.includes("upstream detail"));
+    });
+  });
+
+  test("a custom base URL on native presets is used for discovery and completion, keys in headers only", async () => {
+    await withFixture([
+      { body: { data: [{ id: "fixture-claude" }], has_more: false } },
+      { body: { content: [{ type: "text", text: "via gateway" }], stop_reason: "end_turn" } },
+      { body: { models: [{ name: "models/fixture-gemini", supportedGenerationMethods: ["generateContent"] }] } },
+      { body: { candidates: [{ content: { parts: [{ text: "via proxy" }] }, finishReason: "STOP" }] } },
+    ], async (base, captured) => {
+      const anthropicBase = `${base}/gateway/anthropic`;
+      const geminiBase = `${base}/proxy/gemini`;
+      const anthropic = nativeModel("anthropic", anthropicBase);
+      const gemini = nativeModel("gemini", geminiBase);
+      process.env.PIPELINE_ALLOW_LOOPBACK = "true";
+      try { validateModels([anthropic, gemini]); } finally { delete process.env.PIPELINE_ALLOW_LOOPBACK; }
+      const prompt: Message[] = [{ role: "user", content: "hi" }];
+      assert.equal((await discoverModels({ baseUrl: anthropicBase, apiKey: KEY, api: "anthropic" }, signal, { allowLoopback: true }))[0].id, "fixture-claude");
+      assert.equal((await createComplete({ allowLoopback: true })(anthropic, prompt, 64, signal)).text, "via gateway");
+      assert.equal((await discoverModels({ baseUrl: geminiBase, apiKey: KEY, api: "gemini" }, signal, { allowLoopback: true }))[0].id, "fixture-gemini");
+      assert.equal((await createComplete({ allowLoopback: true })(gemini, prompt, 64, signal)).text, "via proxy");
+      assert.deepEqual(captured.map((r) => r.url), [
+        "/gateway/anthropic/v1/models?limit=1000", "/gateway/anthropic/v1/messages",
+        "/proxy/gemini/v1beta/models?pageSize=1000", "/proxy/gemini/v1beta/models/fixture-gemini:generateContent",
+      ]);
+      assert.equal(captured[1].headers["x-api-key"], KEY);
+      assert.equal(captured[3].headers["x-goog-api-key"], KEY);
+      for (const record of captured) noKeyIn(record);
+    });
+    // Loopback stays opt-in and non-HTTPS public hosts are rejected for native presets too.
+    await assert.rejects(discoverModels({ baseUrl: "http://127.0.0.1:9/gw", api: "anthropic", apiKey: KEY }, signal, { allowLoopback: false }));
+    assert.throws(() => validateModelConnection({ baseUrl: "http://gateway.example/anthropic", api: "anthropic" }));
+    assert.doesNotThrow(() => validateModelConnection({ baseUrl: "https://gateway.example/anthropic", api: "anthropic" }));
+  });
+
+  test("CLI key routing for a custom native host: host keys stay on their host, generic keys need opt-in", () => {
+    const gateway = { id: "c", baseUrl: "https://llm-gateway.example/anthropic" };
+    const env = { ANTHROPIC_API_KEY: "anthropic-placeholder", GEMINI_API_KEY: "gemini-placeholder", WHITTLE_API_KEY: "generic-placeholder", WHITTLE_KEY_C: "model-placeholder" };
+    assert.deepEqual(modelKeyVars(gateway, env), []);
+    assert.deepEqual(resolveModelKey(gateway, env), {});
+    assert.deepEqual(resolveModelKey({ id: "g", baseUrl: "https://llm-gateway.example/gemini" }, env), {});
+    const listed = { ...env, WHITTLE_KEY_HOSTS: "llm-gateway.example" };
+    assert.deepEqual(modelKeyVars(gateway, listed), ["WHITTLE_KEY_C", "WHITTLE_API_KEY"]);
+    assert.deepEqual(resolveModelKey(gateway, listed), { key: "model-placeholder", variable: "WHITTLE_KEY_C" });
+    assert.equal(genericKeysAllowed("https://api.anthropic.com.llm-gateway.example", listed), true);
+    assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "https://api.anthropic.com.llm-gateway.example" }, {}), []);
+    assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "http://127.0.0.1:8080/anthropic" }, {}), ["WHITTLE_KEY_C", "WHITTLE_API_KEY"]);
+  });
 }

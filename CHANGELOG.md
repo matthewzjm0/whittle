@@ -21,6 +21,8 @@
 - **Claude Code plugin** (this repo is a marketplace; now in `integrations/claude-code`): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY and a CI workflow.
 - **Native Anthropic and Google Gemini APIs.** Models can use the Anthropic Messages API or the Gemini generateContent API directly (new `api` model field, new presets in Add model), including model discovery and Agent tool calls. The headless CLI reads `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` then `GOOGLE_API_KEY`. Reasoning effort is not sent to these APIs.
+- **Custom base URL for native Anthropic and Gemini models.** An optional, collapsed field in Add model for a proxy or gateway that speaks the native API; validated like other endpoints. Provider-specific CLI key variables are still only sent to the official hosts.
+- **Paginated model discovery.** Anthropic, Gemini and paginating OpenAI-compatible model lists are followed for up to 10 pages and 1,000 models within one timeout.
 - **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.
 
 ### Changed
