@@ -2,23 +2,22 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, formatEstimate, LIMITS, reachableNodes, validateGraph } from "@/lib/pipeline";
+import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, LIMITS, reachableNodes, validateGraph } from "@/lib/pipeline";
 import type { CustomBlockDefinition, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { ModelDialog } from "./ModelDialog";
 import { CustomBlockDialog } from "./CustomBlockDialog";
-import { PipelineCanvas } from "./PipelineCanvas";
 import type { PipelineNodeStatus } from "./PipelineCanvas";
 import { useRunStats } from "./useRunStats";
 import { RunSummary } from "./RunSummary";
 import { BlueprintGallery } from "./BlueprintGallery";
-import { ChatMessageList } from "./ChatMessageList";
 import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
-import { ArtifactPanel } from "./ArtifactPanel";
 import { RunsView } from "./RunsView";
 import { PipelineInspector } from "./PipelineInspector";
+import { PipelineEditorView } from "./PipelineEditorView";
+import { ChatView } from "./ChatView";
 import { ChatContextInspector } from "./ChatContextInspector";
 import { SettingsView } from "./SettingsView";
 import { saveArtifact } from "./artifact-state";
@@ -30,7 +29,6 @@ import {
 } from "./response-settings";
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
-import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
 import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
@@ -1086,86 +1084,20 @@ export function PipelineStudio() {
           {tab === "runs" ? <RunsView state={state} onResume={resumeFromHistory}
             onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
           : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} />
-          : tab === "pipeline" ? <>
-            {!monitorChatPipeline && <div className={s.pipelineTabs} role="tablist" aria-label="Open pipelines">
-              {openTabs.map((pipeline) => <div key={pipeline.id} className={`${s.pipelineTab} ${pipeline.id === state.activePipelineId ? s.pipelineTabActive : ""}`}>
-                <button role="tab" aria-selected={pipeline.id === state.activePipelineId} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)} title={pipeline.description ? `${pipeline.name || "Untitled pipeline"}: ${pipeline.description}` : pipeline.name || "Untitled pipeline"}>
-                  {pipeline.starred && <span className={s.tabStar} aria-hidden="true">{"\u2605"}</span>}
-                  <span className={s.tabName}>{pipeline.name || "Untitled pipeline"}</span>
-                  {!isPipelineSaved(pipeline) && <span className={s.tabDirty} aria-label="unsaved">{"\u25cf"}</span>}
-                </button>
-                {openTabs.length > 1 && <button className={s.tabClose} disabled={!!busy || generatingPipeline} aria-label={`Close ${pipeline.name || "Untitled pipeline"} tab`} onClick={() => closeTab(pipeline.id)}>&times;</button>}
-              </div>)}
-            </div>}
-            <div className={s.pageToolbar}>
-              {monitorChatPipeline
-                ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorChatPipeline.name}</h1></div>
-                : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={!!busy} onChange={(e) => updatePipelineName(e.target.value)} />
-                  <button type="button" className={s.pipelineDescription} onClick={() => { setSelectedId(null); setInspectorOpen(true); }} title="Edit the description and example input">{activePipeline?.description || "Add a description so agents know when to use this pipeline"}</button></div>}
-              <div className={s.toolbarActions}>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !canUndo} onClick={undoGraph} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} title="Replace this pipeline's blocks with an empty Start-to-Output graph" onClick={() => { if (window.confirm("Reset this pipeline to an empty Start-to-Output graph? Models and conversations will be kept.")) { changeGraph(defaultGraph()); setSelectedId(null); } }}>Reset</button>
-                <button className={s.deletePipelineButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length <= 1} onClick={deletePipeline} title="Delete this pipeline">Delete pipeline</button>
-                <button className={isPipelineSaved(activePipeline) ? s.ghostButton : s.primaryButton} disabled={!!busy || generatingPipeline || !ready} onClick={savePipeline} title="Save so this pipeline can run in Chat">Save</button>
-              </div>
-            </div>
-            <PipelineCanvas graph={canvasGraph} models={state.models} customBlocks={state.customBlocks} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} onChange={changeGraph} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun} disabled={!!busy || generatingPipeline || !ready} onAddModel={() => setModelEditor("new")} onAddNode={addNode} />
-          </> : <>
-            <div className={s.pageToolbar}>
-              <div><span className={s.eyebrow}>PROMPTING WORKSPACE</span><h1>{conversation?.title || "Your next conversation"}</h1></div>
-              <div className={s.chatExecution}>
-                <label><span>Run with</span><select aria-label="Chat execution" disabled={!!busy || !conversation} value={conversation?.pipelineId ?? ""} onChange={(e) => updateConversation({ pipelineId: e.target.value || null })} className={s.modelSelect}>
-                  <option value="">Direct model</option>{chatPipelineUnsaved && <option value={chatPipeline!.id} disabled>{chatPipeline!.name || "Untitled pipeline"} (unsaved)</option>}{savedPipelines.length > 0 && <optgroup label="Saved pipelines">{savedPipelines.map((pipeline) => <option key={pipeline.id} value={pipeline.id}>{pipeline.name || "Untitled pipeline"}</option>)}</optgroup>}
-                </select></label>
-                {!chatUsesPipeline && <label><span>Model</span><select aria-label="Chat model" disabled={!!busy || !conversation} value={conversation?.modelId ?? ""} onChange={(e) => updateConversation({ modelId: e.target.value })} className={s.modelSelect}>
-                  <option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                </select></label>}
-                <button className={s.ghostButton} onClick={() => setArtifactPanelOpen((open) => !open)}>Artifacts ({state.artifacts.length})</button>
-              </div>
-            </div>
-            <div className={s.chatDock}>
-            <div className={s.chatColumn}>
-            <div className={s.chatScroll}>
-              {!conversation || conversation.messages.length === 0 ? <div className={s.chatWelcome}>
-                <span className={s.welcomeMark}>_</span><span className={s.eyebrow}>A LITTLE ROOM TO THINK</span><h2>Start with a question.<br /><span>Keep the context.</span></h2>
-                <p>Choose a saved pipeline or a single model. Each conversation keeps its own history, instructions, and execution choice.</p>
-                {!conversation ? <button className={s.primaryButton} onClick={createConversation} disabled={!!busy || !ready}>+ New conversation</button> : state.models.length === 0 ? <button className={s.primaryButton} onClick={() => setModelEditor("new")}>+ Add your first model</button> : <p className={s.welcomeHint}>Choose how to run this conversation above, then type below.</p>}
-              </div> : <ChatMessageList
-                messages={conversation.messages}
-                onCopy={(content) => { void navigator.clipboard.writeText(content).then(() => setStatus("Message copied.")).catch(() => setStatus("Clipboard unavailable in this browser.")); }}
-                getSecrets={() => workspaceSecrets(state)}
-              />}
-              {busy === "chat" && <div className={s.thinking} role="status"><span />{status}</div>}
-              <div ref={endRef} />
-            </div>
-            <div className={s.composerArea}>
-              {chatPipelineUnsaved && <p role="status">This pipeline has unsaved changes. Save it in the Pipeline editor before sending or retrying, or select another execution option.</p>}
-              {conversation?.messages.at(-1)?.role === "user" && !busy && <button className={s.retryButton} disabled={chatPipelineUnsaved} onClick={() => void sendMessage(true)}>Retry last message</button>}
-              <form className={s.composer} onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
-                {currentAttachments.length > 0 && <div className={s.attachmentRow} role="list">{currentAttachments.map((file, index) => <span key={`${file.name}:${index}`} className={s.attachmentChip} role="listitem" aria-label={file.name}><span className={s.attachmentName} title={`${file.text.length.toLocaleString()} characters of extracted text`}>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} disabled={!!busy || extractingFile} onClick={() => removeAttachment(index)}>&times;</button></span>)}</div>}
-                <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : state.models.length ? "Type to start a new conversation..." : "Add a model, then type to start chatting"} value={draft} disabled={!ready || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => { if (!conversation) startConversationWith(e.target.value); else setDraft(e.target.value); }} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
-                <input ref={attachmentRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" aria-label="Choose file for chat" hidden onChange={(event) => void attachFile(event.target.files?.[0])} />
-                <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} onClick={() => attachmentRef.current?.click()}>{extractingFile ? "Reading file..." : "Attach file"}</button>
-                <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} aria-expanded={showMath} onClick={() => setShowMath((open) => !open)}>Math</button>
-                {showMath && <div className={s.mathTools} aria-label="Math input tools">
-                  <div className={s.mathButtons}>
-                    {["±", "×", "÷", "≤", "≥", "≠", "∞", "π", "θ", "∑", "∫", "√"].map((symbol) => <button type="button" key={symbol} aria-label={`Insert ${symbol}`} disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath(symbol)}>{symbol}</button>)}
-                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\(", "\\)", "x^2")}>Inline formula</button>
-                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\[", "\\]", "\\frac{a}{b}")}>Display formula</button>
-                  </div>
-                  <small>Type Unicode symbols or LaTeX using \( ... \), \[ ... \], $...$ or $$...$$. Select text before inserting a formula to wrap it.</small>
-                  {draft && <div className={s.mathPreview}><strong>Preview</strong><div className={s.messageText}><MathText text={draft} /></div></div>}
-                </div>}
-                <div className={s.composerBottom}><span>{chatUsesPipeline ? chatPipeline?.name || "Pipeline unavailable" : chatModel?.name || "No model selected"}</span>{busy === "chat" ? <button type="button" className={s.stopButton} onClick={stop}>Stop</button> : <button className={s.sendButton} disabled={!!busy || extractingFile || (!draft.trim() && !currentAttachments.length) || !conversation || (chatUsesPipeline ? !chatPipeline || chatPipelineUnsaved : !chatModel)}>Send &uarr;</button>}</div>
-              </form>
-              <div className={s.composerNote}><button onClick={() => setInspectorOpen(true)}>Context: ~{contextTokens.toLocaleString()} tokens{chatWindow ? ` / ${chatWindow.toLocaleString()}` : ""}</button><span>Enter to send &middot; Shift+Enter for a new line</span></div>
-              {!!nextFit?.excluded && <p role="status">{nextFit.excluded} older {nextFit.excluded === 1 ? "message is" : "messages are"} excluded from the next request to fit the selected history and context limits. They remain in the chat log.</p>}
-              {chatEstimate && <p className={s.composerEstimate} aria-label="Estimated run cost">Rough run estimate: {formatEstimate(chatEstimate)} &middot; {chatEstimate.calls} {chatEstimate.calls === 1 ? "model call" : "model calls"} &middot; {chatEstimate.inputTokens.toLocaleString()} in / {chatEstimate.outputTokens.toLocaleString()} out</p>}
-            </div>
-            </div>
-            {artifactPanelOpen && <ArtifactPanel key={state.artifacts.map((artifact) => `${artifact.id}:${artifact.updatedAt}:${artifact.versions.length}`).join("|")} artifacts={state.artifacts} activeConversationId={state.activeConversationId} onClose={() => setArtifactPanelOpen(false)} onDelete={deleteArtifact} getSecrets={() => workspaceSecrets(state)} />}
-            </div>
-          </>}
+          : tab === "pipeline" ? <PipelineEditorView state={state} openTabs={openTabs} activePipeline={activePipeline} monitorPipeline={monitorChatPipeline} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
+            canUndo={canUndo} onSelectPipeline={selectPipeline} onCloseTab={closeTab} onRename={updatePipelineName} onEditDetails={() => { setSelectedId(null); setInspectorOpen(true); }}
+            onUndo={undoGraph} onDelete={deletePipeline} onSave={savePipeline} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)}
+            canvasGraph={canvasGraph} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun}
+            onAddModel={() => setModelEditor("new")} onAddNode={addNode} />
+          : <ChatView state={state} conversation={conversation} busy={busy} ready={ready} status={status} setStatus={setStatus} onChange={updateConversation}
+            usesPipeline={chatUsesPipeline} pipeline={chatPipeline} pipelineUnsaved={chatPipelineUnsaved} savedPipelines={savedPipelines} model={chatModel}
+            artifactPanelOpen={artifactPanelOpen} setArtifactPanelOpen={setArtifactPanelOpen} onDeleteArtifact={deleteArtifact}
+            onCreateConversation={createConversation} onAddModel={() => setModelEditor("new")} onSend={(retry) => void sendMessage(retry)} onStop={stop}
+            attachments={currentAttachments} extractingFile={extractingFile} onAttachFile={(file) => void attachFile(file)} onRemoveAttachment={removeAttachment}
+            draft={draft} onDraftChange={(text) => { if (!conversation) startConversationWith(text); else setDraft(text); }}
+            showMath={showMath} setShowMath={setShowMath} onInsertMath={insertMath} onOpenContext={() => setInspectorOpen(true)}
+            contextTokens={contextTokens} contextWindow={chatWindow} excluded={nextFit?.excluded ?? 0} estimate={chatEstimate}
+            endRef={endRef} draftRef={draftRef} attachmentRef={attachmentRef} />}
           <RunSummary run={runMetrics.run} />
           {error && <div className={s.error} role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}>&times;</button></div>}
         </main>
