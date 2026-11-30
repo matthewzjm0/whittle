@@ -13,6 +13,9 @@ Remaining work. Delete this folder once everything is done.
 - Second full review (Nov 30, four parallel reviews: server, engine, browser app, CLI/integrations/deploy/docs) and fixes; see CHANGELOG "Fixed" and the "Review 2" commits. Regression tests in `web/scripts/review-two-selftest.ts`.
 - License: MIT.
 
+## Checked here without real providers (Nov 30)
+- Server mode end to end on a local `next start` with `WHITTLE_ACCESS_TOKEN`: pages redirect to /login, wrong token refused, right token signs in, API and `/mcp` return 401 without the token; a real MCP client (SDK, Streamable HTTP, Bearer token) lists all 7 tools, saves a pipeline (and refuses to overwrite it), lists, validates, gets it as Markdown, and starts a run that lands in the shared run history. Real provider calls could not be made from the sandbox.
+
 ## Needs you
 - [ ] Manual checks in `web/docs/manual-testing.md` (real providers and services, mini PC install, Claude Code and OpenCode connections, schedules, web research).
 - [ ] Try the OpenCode integration on a machine with OpenCode installed.
