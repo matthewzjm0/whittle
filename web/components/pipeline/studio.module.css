@@ -179,6 +179,11 @@
 .error { position: absolute; bottom: 12px; left: 14px; right: 14px; background: #251114; color: #ffb3b6; border: 1px solid #e5484d66; padding: 14px 16px; border-radius: 8px; display: flex; gap: 12px; align-items: center; z-index: 20; box-shadow: 0 4px 20px #0007; font-size: 12px; }
 .error button { border: 0; background: transparent; color: var(--accent-text); margin-left: auto; font-size: 22px; }
 .error button:hover { color: #fff; }
+.storageLocked { position: absolute; top: 12px; left: 14px; right: 14px; z-index: 21; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px 16px; border-radius: 8px; border: 1px solid #e5484d66; background: #251114; color: #ffb3b6; font-size: 12px; line-height: 1.5; box-shadow: 0 4px 20px #0007; }
+.storageLocked strong { color: #ffd1d3; }
+.storageLockedActions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.storageLockedActions button { border: 1px solid #e5484d88; border-radius: 6px; background: transparent; color: #ffd1d3; padding: 6px 10px; font-size: 12px; }
+.storageLockedActions button:hover { background: #e5484d22; }
 .newChat { margin: 0 16px 14px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface-2); color: var(--text); }
 .newChat:hover:not(:disabled) { background: #2a2a30; }
 .search { margin: 0 16px 14px; width: calc(100% - 32px); font-size: 11px !important; }

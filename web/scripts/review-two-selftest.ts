@@ -16,6 +16,10 @@ import { nodeTools } from "../lib/pipeline/research";
 import { parseCustomEndpoint } from "../lib/pipeline/endpoint";
 import { runAgentLoop } from "../lib/pipeline/agent";
 import { LIMITS } from "../lib/pipeline/limits";
+import { splitMathText } from "../components/pipeline/math-split";
+import { createPipelineFile, createPipelineMarkdown, importPipelineFile } from "../components/pipeline/pipeline-file";
+import { applyWorkspaceBackup, createWorkspaceBackup, readWorkspaceBackup } from "../components/pipeline/workspace-backup";
+import { initialState } from "../components/pipeline/studio-state";
 import type { Complete, PipelineEdge, PipelineEvent, PipelineGraph, PipelineNode, StudioModel } from "../lib/pipeline/types";
 
 type Test = (name: string, run: () => void | Promise<void>) => void;
@@ -226,5 +230,42 @@ export function registerReviewTwoTests(test: Test) {
     assert.equal(output.output, "done");
     assert.equal(executed, LIMITS.agentToolCalls);
     assert.match(results.at(-1)!, /used its 128 tool calls/);
+  });
+
+  test("review 2: math splitting stays linear on long runs of backslashes and backticks", () => {
+    const started = Date.now();
+    splitMathText(`${"\\".repeat(200_000)} $x$`);
+    let ticks = "";
+    for (let length = 1500; length > 0; length -= 1) ticks += `${"`".repeat(length)} `;
+    splitMathText(`${ticks}$y$`);
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+    assert.deepEqual(splitMathText("a \\$5 and $x$ and `$z$` and \\\\$w$").filter((piece) => piece.formula).map((piece) => piece.formula), ["x", "w"]);
+  });
+
+  test("review 2: a Markdown share with a code fence in the description still imports", () => {
+    const state = initialState();
+    const graph = state.graph;
+    const text = createPipelineFile({ name: "Fenced", input: "", graph, description: "Example:\n```\nprint(1)" }, state.models, state.customBlocks);
+    const markdown = createPipelineMarkdown(text);
+    assert.equal(importPipelineFile(markdown, initialState()).pipeline.description, "Example:\n```\nprint(1)");
+  });
+
+  test("review 2: backups check real keys only, and restored pipelines that send data need review", () => {
+    const state = initialState();
+    const chat = { ...state, conversations: [{ ...(state.conversations[0] ?? { id: "c1", title: "Chat", modelId: null, pipelineId: null, createdAt: 1, updatedAt: 1 }),
+      messages: [{ id: "m1", role: "assistant" as const, content: "connect(api_key=os.environ['KEY']) and password: hunter2", createdAt: 1 }] }] };
+    // Ordinary chat text that looks like a credential no longer blocks a backup; a configured key still does.
+    assert.ok(createWorkspaceBackup(chat as typeof state, ["real-configured-key-123456"]));
+    assert.throws(() => createWorkspaceBackup({ ...chat, pipelineName: "real-configured-key-123456" } as typeof state, ["real-configured-key-123456"]), /API keys appears/);
+    const http = { id: "hook", name: "Hook", action: { kind: "http" as const, method: "POST" as const, url: "https://hooks.example.com/x" } };
+    const sending = { id: "p-send", name: "Sender", input: "", saved: true, graph: { nodes: [{ id: "n", type: "custom" as const, x: 0, y: 0, label: "Hook", customBlockId: "hook" }], edges: [] } };
+    const backedUp = { ...state, customBlocks: [http], pipelines: [...state.pipelines, sending] };
+    const { state: restored, summary } = readWorkspaceBackup(createWorkspaceBackup(backedUp as typeof state, []));
+    assert.equal(summary.needsReview, 1);
+    const applied = applyWorkspaceBackup(initialState(), restored);
+    assert.equal(applied.pipelines.find((pipeline) => pipeline.id === "p-send")?.saved, false);
+    for (const pipeline of applied.pipelines.filter((item) => item.id !== "p-send")) {
+      assert.equal(pipeline.saved, restored.pipelines.find((item) => item.id === pipeline.id)?.saved, "other pipelines keep their state");
+    }
   });
 }

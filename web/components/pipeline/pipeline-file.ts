@@ -197,7 +197,8 @@ export function createPipelineMarkdown(fileText: string): string {
   return [
     `# Whittle pipeline: ${file.pipeline.name}`,
     "",
-    ...(file.pipeline.description ? [file.pipeline.description, ""] : []),
+    // Quoted like instructions, so a code fence in the description cannot swallow the data block below.
+    ...(file.pipeline.description ? [file.pipeline.description.split("\n").map((line) => `> ${line}`).join("\n"), ""] : []),
     "Shared from Whittle. To use it, open Whittle → Pipelines → **Paste pipeline** and paste this whole text, or import the file. API keys are not included; add your own for the models below.",
     "",
     ...(file.pipeline.exampleInput ? ["## Example input", "", quote(file.pipeline.exampleInput, 2000).replace(/^   > /gm, "> "), ""] : []),

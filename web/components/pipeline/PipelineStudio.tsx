@@ -37,7 +37,8 @@ import { useBackgroundRuns } from "./useBackgroundRuns";
 import { fitChatContext } from "./fit-chat-context";
 import { notifyRunFinished } from "./background-run";
 import { chatFitOptions, chatPipelineGraph } from "./run-request";
-import type { ChatMessage, Conversation, SavedPipeline } from "./studio-state";
+import type { ChatMessage, Conversation, SavedPipeline, StudioState } from "./studio-state";
+import { applyWorkspaceBackup } from "./workspace-backup";
 import { BLOCKS, saveActivePipeline, withTabs } from "./studio-helpers";
 import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
@@ -80,11 +81,12 @@ export function PipelineStudio() {
   const [starredOnly, setStarredOnly] = useState(false);
   /** Set by user edits to the active pipeline; autosave only saves what the user changed, never fresh imports. */
   const userEditRef = useRef(false);
-  const { state, setState, ready, stateRef } = useStudioPersistence({ setStatus, busy: !!busy, userEditRef });
+  const { state, setState, ready, stateRef, storageLocked, unreadableStorage, unlockStorage, changedElsewhere } = useStudioPersistence({ setStatus, busy: !!busy, userEditRef });
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const undoRef = useRef<PipelineGraph[]>([]);
   const undoCoalesceRef = useRef(false);
+  const lastEditAtRef = useRef(0);
 
   useEffect(() => {
     // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
@@ -149,7 +151,12 @@ export function PipelineStudio() {
     onOpened: () => { setSelectedId(null); setNodeStatuses({}); setOutputs({}); setSidebarOpen(false); setTab("pipeline"); } });
 
   function pushUndo(previous: PipelineGraph, coalesce: boolean) {
-    if (coalesce && undoCoalesceRef.current) return;
+    // Small edits (typing, dragging) merge into one undo step only while they keep coming: after a second's pause the
+    // next edit starts a new step, so one Ctrl+Z never wipes a long editing session.
+    const now = performance.now();
+    const burst = now - lastEditAtRef.current < 1000;
+    lastEditAtRef.current = now;
+    if (coalesce && undoCoalesceRef.current && burst) return;
     undoRef.current = [...undoRef.current.slice(-49), previous];
     undoCoalesceRef.current = coalesce;
     setCanUndo(true);
@@ -162,6 +169,29 @@ export function PipelineStudio() {
     undoRef.current = [];
     undoCoalesceRef.current = false;
     setCanUndo(false);
+  }
+
+  /** Replaces the whole workspace from a backup and resets the editor session, so nothing from before leaks in. */
+  function restoreWorkspace(restored: StudioState) {
+    if (busy) return;
+    undoRef.current = [];
+    undoCoalesceRef.current = false;
+    setCanUndo(false);
+    userEditRef.current = false;
+    unlockStorage();
+    runMetrics.clear();
+    setState((previous) => applyWorkspaceBackup(previous, restored));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+    setStatus("Workspace restored from backup.");
+  }
+
+  function downloadUnreadableStorage() {
+    const raw = unreadableStorage();
+    if (raw === null) return;
+    const url = URL.createObjectURL(new Blob([raw], { type: "application/json;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "whittle-unreadable-workspace.json"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   function changeGraph(graph: PipelineGraph) {
@@ -297,8 +327,9 @@ export function PipelineStudio() {
       };
     }
     const name = source ? `${source.name} copy` : `Pipeline ${state.pipelines.length + 1}`;
-    // New and duplicated pipelines are the user's own work, so autosave keeps them saved; imports are reviewed first.
-    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: state.autosavePipelines };
+    // New and duplicated pipelines are the user's own work, so autosave keeps them saved; imports are reviewed first,
+    // and so is a copy of one that has not been reviewed yet.
+    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: state.autosavePipelines && (!source || isPipelineSaved(source)) };
     clearUndo();
     setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input,
       openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, id]) }));
@@ -609,13 +640,13 @@ export function PipelineStudio() {
           </>}
           <ModelLibrary models={state.models} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} pipelineTab={tab === "pipeline"} onEdit={setModelEditor} onAdd={() => setModelEditor("new")}
             onUse={(model) => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} />
-          <div className={s.storageActions}><span>Autosaved locally</span></div>
+          <div className={s.storageActions}><span>{storageLocked ? "Not saving: saved workspace unreadable" : changedElsewhere ? "Not saving: changed in another tab" : "Autosaved locally"}</span></div>
         </aside>
 
         <main className={s.main}>
           {tab === "runs" ? <RunsView state={state} onResume={resumeFromHistory}
             onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
-          : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} />
+          : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} onRestore={restoreWorkspace} />
           : tab === "pipeline" ? <PipelineEditorView state={state} openTabs={openTabs} activePipeline={activePipeline} monitorPipeline={monitorChatPipeline} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
             canUndo={canUndo} onSelectPipeline={selectPipeline} onCloseTab={closeTab} onRename={updatePipelineName} onEditDetails={() => { setSelectedId(null); setInspectorOpen(true); }}
             onUndo={undoGraph} onDelete={deletePipeline} onSave={savePipeline} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)}
@@ -631,6 +662,17 @@ export function PipelineStudio() {
             contextTokens={contextTokens} contextWindow={chatWindow} excluded={nextFit?.excluded ?? 0} estimate={chatEstimate}
             endRef={endRef} draftRef={draftRef} attachmentRef={attachmentRef} />}
           <RunSummary run={runMetrics.run} />
+          {storageLocked && <div className={s.storageLocked} role="alert">
+            <span><strong>Your saved workspace could not be loaded, so nothing is being saved.</strong> It may be from a newer or older version of Whittle. Download it to keep a copy, then start fresh or restore a backup (Settings).</span>
+            <span className={s.storageLockedActions}>
+              <button type="button" onClick={downloadUnreadableStorage}>Download saved data</button>
+              <button type="button" onClick={() => { unlockStorage(); setStatus("Started fresh. The unreadable data was kept in browser storage when there was room."); }}>Start fresh and save</button>
+            </span>
+          </div>}
+          {changedElsewhere && !storageLocked && <div className={s.storageLocked} role="alert">
+            <span><strong>Whittle is open in another tab, which saved changes to this workspace.</strong> This tab has stopped saving so it does not overwrite them. Reload to continue here.</span>
+            <span className={s.storageLockedActions}><button type="button" onClick={() => window.location.reload()}>Reload</button></span>
+          </div>}
           {error && <div className={s.error} role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}>&times;</button></div>}
         </main>
 

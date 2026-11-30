@@ -63,6 +63,13 @@ function httpAction(action: HttpAction, headers: Record<string, string>): HttpAc
   return next;
 }
 
+/** Where a block's key is sent: the HTTP API host, or Brave Search. */
+function keyTarget(action: CustomBlockDefinition["action"]): string | undefined {
+  if (action.kind === "search") return action.provider === "brave" ? "brave" : undefined;
+  if (action.kind !== "http") return undefined;
+  try { return new URL(action.url).host.toLowerCase(); } catch { return action.url; }
+}
+
 export function CustomBlockDialog({ existing, models, onSave, onClose, onDelete }: { existing?: CustomBlockDefinition; models: StudioModel[]; onSave: (block: CustomBlockDefinition) => void; onClose: () => void; onDelete: (id: string) => void }) {
   const [name, setName] = useState(existing?.name ?? "");
   const [action, setAction] = useState<CustomBlockDefinition["action"]>(existing?.action ?? { kind: "check", operator: "contains", value: "" });
@@ -126,6 +133,13 @@ export function CustomBlockDialog({ existing, models, onSave, onClose, onDelete 
     }
     const keyed = actionTakesApiKey(finalAction);
     if (keyed && apiKey && !/^[\x21-\x7e]*$/.test(apiKey)) { setError("The API key contains spaces or invalid characters."); return; }
+    // A key belongs to one service: if the block now points somewhere else, ask for the key again instead of
+    // sending the old one to the new host (the model dialog does the same when an endpoint changes).
+    if (keyed && apiKey && existing?.apiKey === apiKey && keyTarget(existing.action) !== keyTarget(finalAction)) {
+      setApiKey("");
+      setError("This block now points at a different service, so its API key was cleared. Enter the key for the new service.");
+      return;
+    }
     const block: CustomBlockDefinition = { id: existing?.id ?? crypto.randomUUID(), name: name.trim(), action: finalAction,
       ...(keyed && apiKey ? { apiKey } : {}),
     };

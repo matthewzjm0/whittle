@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { saveActivePipeline } from "./studio-helpers";
 import { initialState, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
@@ -20,6 +20,13 @@ type PersistenceOptions = {
 export function useStudioPersistence({ setStatus, busy, userEditRef }: PersistenceOptions) {
   const [state, setState] = useState(initialState);
   const [ready, setReady] = useState(false);
+  // Set when the saved workspace could not be read: nothing is written until the user chooses what to do, so a
+  // workspace from another version is never silently overwritten.
+  const [storageLocked, setStorageLocked] = useState(false);
+  // Set when another tab saved this workspace: writing our older copy would erase its changes (a reply that arrived
+  // there, a run it started), so this tab stops saving until it is reloaded.
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  const changedElsewhereRef = useRef(false);
   const unparsedStorageRef = useRef<string | null>(null);
   const stateRef = useRef(state);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -33,12 +40,42 @@ export function useStudioPersistence({ setStatus, busy, userEditRef }: Persisten
       // eslint-disable-next-line react-hooks/set-state-in-effect
       if (raw) setState(restoreState(raw));
       unparsedStorageRef.current = null;
-    } catch { setStatus("Saved workspace could not be loaded and was left untouched. Browser storage may need manual recovery."); }
+    } catch {
+      setStorageLocked(true);
+      setStatus("Saved workspace could not be loaded and was left untouched.");
+    }
     setReady(true);
   }, [setStatus]);
 
+  /** The unreadable saved text, for downloading before it is replaced. */
+  const unreadableStorage = useCallback(() => unparsedStorageRef.current, []);
+
+  /**
+   * The user chose to continue (start fresh or restore a backup): keep a copy of the unreadable text under a second
+   * key when there is room, then save normally again.
+   */
+  const unlockStorage = useCallback(() => {
+    const raw = unparsedStorageRef.current;
+    if (raw !== null) {
+      try { localStorage.setItem(`${STORAGE_KEY}.unreadable`, raw); } catch { /* No room for a copy; the user was offered a download. */ }
+    }
+    unparsedStorageRef.current = null;
+    savedStorageRef.current = null;
+    setStorageLocked(false);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY || event.newValue === null || event.newValue === savedStorageRef.current) return;
+      changedElsewhereRef.current = true;
+      setChangedElsewhere(true);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   const persist = useEffectEvent(() => {
-    if (!ready || unparsedStorageRef.current !== null) return;
+    if (!ready || unparsedStorageRef.current !== null || changedElsewhereRef.current) return;
     const serialized = serializeState(stateRef.current);
     if (serialized === savedStorageRef.current) return;
     try {
@@ -52,12 +89,12 @@ export function useStudioPersistence({ setStatus, busy, userEditRef }: Persisten
   // Debounced writes: dragging a block or typing a name no longer serializes the workspace per event.
   useEffect(() => {
     stateRef.current = state;
-    if (!ready || unparsedStorageRef.current !== null) return;
+    if (!ready || storageLocked) return;
     persistTimerRef.current = setTimeout(() => { persistTimerRef.current = null; persist(); }, 400);
     return () => {
       if (persistTimerRef.current !== null) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null; }
     };
-  }, [ready, state]);
+  }, [ready, state, storageLocked]);
 
   // The pending debounce is flushed when the tab closes, hides, or the editor unmounts.
   useEffect(() => {
@@ -86,5 +123,5 @@ export function useStudioPersistence({ setStatus, busy, userEditRef }: Persisten
     return () => clearTimeout(timer);
   }, [ready, busy, state.autosavePipelines, state.graph, state.pipelineName, state.input, state.activePipelineId, userEditRef]);
 
-  return { state, setState, ready, stateRef };
+  return { state, setState, ready, stateRef, storageLocked, unreadableStorage, unlockStorage, changedElsewhere };
 }

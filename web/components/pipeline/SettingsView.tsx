@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { applyWorkspaceBackup, backupFileName, createWorkspaceBackup, readWorkspaceBackup } from "./workspace-backup";
+import { backupFileName, createWorkspaceBackup, readWorkspaceBackup } from "./workspace-backup";
 import type { BackupSummary } from "./workspace-backup";
 import { defaultWebResearch, webResearchProblem } from "./web-research-settings";
 import type { WebResearchSetting } from "./web-research-settings";
@@ -18,10 +18,31 @@ type SettingsViewProps = {
   setState: Dispatch<SetStateAction<StudioState>>;
   busy: boolean;
   setError: (error: string) => void;
+  /** Replaces the workspace with a validated backup (the studio also resets undo, selection and run marks). */
+  onRestore: (restored: StudioState) => void;
 };
 
 /** The Settings tab: workspace-wide run settings. */
-export function SettingsView({ state, setState, busy, setError }: SettingsViewProps) {
+/**
+ * An optional limit typed as text: what you type stays while it is incomplete ("0", "0.") and only valid values (or
+ * an empty field, meaning no limit) are saved. A controlled number field would erase "0" before "0.50" is finished.
+ */
+function LimitInput({ value, parse, onCommit, disabled, decimal = false }: {
+  value: number | undefined; parse: (text: string) => number | undefined; onCommit: (value: number | undefined) => void; disabled: boolean; decimal?: boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return <input type="text" inputMode={decimal ? "decimal" : "numeric"} placeholder="No limit" disabled={disabled}
+    value={draft ?? (value === undefined ? "" : String(value))}
+    onChange={(event) => {
+      const text = event.target.value;
+      setDraft(text);
+      const parsed = parse(text);
+      if (parsed !== undefined || !text.trim()) onCommit(parsed);
+    }}
+    onBlur={() => setDraft(null)} />;
+}
+
+export function SettingsView({ state, setState, busy, setError, onRestore }: SettingsViewProps) {
   const web = state.webResearch ?? defaultWebResearch();
   const restoreRef = useRef<HTMLInputElement>(null);
   const [pendingRestore, setPendingRestore] = useState<{ state: StudioState; summary: BackupSummary } | null>(null);
@@ -55,10 +76,10 @@ export function SettingsView({ state, setState, busy, setError }: SettingsViewPr
 
   function confirmRestore() {
     if (!pendingRestore || busy) return;
-    const restored = pendingRestore.state;
-    setState((previous) => applyWorkspaceBackup(previous, restored));
+    const { needsReview } = pendingRestore.summary;
+    onRestore(pendingRestore.state);
     setPendingRestore(null);
-    setBackupNote("Workspace restored. Models without a key in this browser need their API keys added again.");
+    setBackupNote(`Workspace restored. Models without a key in this browser need their API keys added again.${needsReview ? ` ${needsReview} pipeline${needsReview === 1 ? "" : "s"} with HTTP or Fetch page blocks ${needsReview === 1 ? "is" : "are"} unsaved until you review and save ${needsReview === 1 ? "it" : "them"}.` : ""}`);
   }
   function updateWeb(patch: Partial<WebResearchSetting>) {
     setState((previous) => {
@@ -112,6 +133,7 @@ export function SettingsView({ state, setState, busy, setError }: SettingsViewPr
           <li>{pendingRestore.summary.pipelines} pipelines (now {state.pipelines.length})</li>
           <li>{pendingRestore.summary.conversations} conversations (now {state.conversations.length})</li>
           <li>{pendingRestore.summary.models} models, {pendingRestore.summary.customBlocks} custom blocks, {pendingRestore.summary.artifacts} artifacts</li>
+          {pendingRestore.summary.needsReview > 0 && <li>{pendingRestore.summary.needsReview} pipeline{pendingRestore.summary.needsReview === 1 ? "" : "s"} with HTTP or Fetch page blocks will need review before running</li>}
         </ul>
         <small>Everything currently in this browser is replaced. Download a backup first if you might want it back. Keys for models that are also here are kept; others must be added again.</small>
         <div className={s.backupActions}>
@@ -143,16 +165,16 @@ export function SettingsView({ state, setState, busy, setError }: SettingsViewPr
         onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
       <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder. The limits below apply to every pipeline run, in the background or not.</small>
       <Field label="Run cost limit (USD)" hint="Stops a run once its cost reaches this. Needs provider-reported cost or per-token prices on each model; otherwise the run stops at its first model call. Leave empty for no limit.">
-        <input type="number" min={0.01} step={0.01} max={RUN_SETTING_LIMITS.maxCostUsd} placeholder="No limit" value={state.runSettings.maxCostUsd ?? ""} disabled={busy}
-          onChange={(event) => updateRunSettings({ maxCostUsd: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxCostUsd, false) })} />
+        <LimitInput decimal value={state.runSettings.maxCostUsd} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxCostUsd, false)} onCommit={(maxCostUsd) => updateRunSettings({ maxCostUsd })} />
       </Field>
       <Field label="Run model-call limit" hint={`Stops a run before it makes more model calls than this (up to ${LIMITS.pipelineModelCalls}).`}>
-        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxModelCalls} placeholder="No limit" value={state.runSettings.maxModelCalls ?? ""} disabled={busy}
-          onChange={(event) => updateRunSettings({ maxModelCalls: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxModelCalls, true) })} />
+        <LimitInput value={state.runSettings.maxModelCalls} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxModelCalls, true)} onCommit={(maxModelCalls) => updateRunSettings({ maxModelCalls })} />
       </Field>
       <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Useful for overnight loops.">
-        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxDurationMinutes} placeholder="No limit" value={state.runSettings.maxDurationMinutes ?? ""} disabled={busy}
-          onChange={(event) => updateRunSettings({ maxDurationMinutes: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxDurationMinutes, true) })} />
+        <LimitInput value={state.runSettings.maxDurationMinutes} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxDurationMinutes, true)} onCommit={(maxDurationMinutes) => updateRunSettings({ maxDurationMinutes })} />
       </Field>
       <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser.">
         <input type="url" inputMode="url" placeholder="https://..." maxLength={2048} value={state.runSettings.webhookUrl ?? ""} disabled={busy}

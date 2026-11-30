@@ -19,7 +19,7 @@ export function registerWorkspaceBackupTests(test: (name: string, run: () => voi
     const text = createWorkspaceBackup(workspace(), [KEY, "block-key-value-123456"], new Date("2026-12-01T00:00:00Z"));
     assert.ok(!text.includes(KEY) && !text.includes("block-key-value") && !text.includes("apiKey"));
     const { state, summary } = readWorkspaceBackup(text);
-    assert.deepEqual(summary, { pipelines: 1, conversations: 1, models: 1, customBlocks: 1, artifacts: 0, exportedAt: "2026-12-01T00:00:00.000Z" });
+    assert.deepEqual(summary, { pipelines: 1, conversations: 1, models: 1, customBlocks: 1, artifacts: 0, needsReview: 0, exportedAt: "2026-12-01T00:00:00.000Z" });
     assert.equal(state.pipelines[0].description, "Default pipeline");
     assert.equal(state.pipelines[0].starred, true);
     assert.equal(state.conversations[0].messages[0].content, "hi");

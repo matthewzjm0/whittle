@@ -19,7 +19,11 @@ function base64Utf8(text: string): string {
   return btoa(binary);
 }
 
-export function checkSecrets(parts: string[], secrets: readonly string[] = []): void {
+/**
+ * Refuses text that contains one of the given secrets (also encoded) or, unless `patterns` is false, anything that
+ * looks like a credential. Backups pass `patterns: false`: chats legitimately contain text like "password: x".
+ */
+export function checkSecrets(parts: string[], secrets: readonly string[] = [], options: { patterns?: boolean } = {}): void {
   const source = parts.join("");
   let decoded = source.normalize("NFKC").replace(/\\u([\da-f]{4})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
     .replace(/&#(?:x([\da-f]+)|(\d+));?/gi, (_, hex: string, decimal: string) => {
@@ -35,7 +39,7 @@ export function checkSecrets(parts: string[], secrets: readonly string[] = []): 
     return source.includes(secret) || decoded.includes(secret) || compact.includes(secret.replace(/\s/g, ""))
       || source.includes(encoded) || decoded.includes(encoded) || compact.includes(encoded);
   });
-  if (credential.test(decoded) || knownSecret) {
+  if ((options.patterns !== false && credential.test(decoded)) || knownSecret) {
     throw new FileExportError("Export blocked: content may contain credentials. Remove secrets before exporting.");
   }
 }

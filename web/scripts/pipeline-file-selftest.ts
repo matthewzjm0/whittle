@@ -114,7 +114,7 @@ export function registerPipelineFileTests(test: (name: string, run: () => void |
     const parsed = parsePipelineFile(text);
     assert.equal(parsed.description, "Builds a slide deck from a topic.");
     const markdown = createPipelineMarkdown(text);
-    assert.match(markdown, /# Whittle pipeline: Deck\n\nBuilds a slide deck from a topic\./);
+    assert.match(markdown, /# Whittle pipeline: Deck\n\n> Builds a slide deck from a topic\./);
     assert.match(markdown, /## Example input\n\n> Q3 results for sales/);
     const imported = importPipelineFile(markdown, initialState());
     assert.equal(imported.pipeline.description, "Builds a slide deck from a topic.");

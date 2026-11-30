@@ -47,6 +47,9 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
+  // Only a click that starts and ends on the backdrop closes the dialog: selecting text in the key field and
+  // releasing outside it must not throw away what was typed.
+  const pressedBackdropRef = useRef(false);
   useEffect(() => { dialogRef.current?.showModal(); }, []);
 
   function parseCost(raw: string, label: string): number | undefined {
@@ -122,7 +125,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
     } catch (e) { setError(e instanceof Error ? e.message : "Invalid model configuration."); }
   }
   const visibleModels = modelChoices.filter((choice) => `${choice.name} ${choice.id}`.toLowerCase().includes(query.toLowerCase()));
-  return <dialog ref={dialogRef} className={s.modelDialog} onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} aria-labelledby="model-dialog-title">
+  return <dialog ref={dialogRef} className={s.modelDialog} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { pressedBackdropRef.current = e.target === e.currentTarget; }} onClick={(e) => { if (e.target === e.currentTarget && pressedBackdropRef.current) onClose(); }} aria-labelledby="model-dialog-title">
     {screen === "choose" ? <div className={s.modelPicker}>
       <div className={s.dialogHeading}><div><span className={s.eyebrow}>PROVIDER CONNECTED</span><h2 id="model-dialog-title">Choose a model</h2></div><button type="button" className={s.closeButton} onClick={onClose} aria-label="Close model picker">&times;</button></div>
       <p className={s.dialogIntro}>Select a model to add it to your workspace. Add another later using the same provider key.</p>

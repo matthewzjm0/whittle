@@ -5,7 +5,9 @@ import type { Dispatch, SetStateAction } from "react";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
 import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
 import { withTabs, workspaceSecrets } from "./studio-helpers";
+import { isPipelineSaved } from "./studio-state";
 import type { SavedPipeline, StudioState } from "./studio-state";
+import { sendsData } from "./workspace-backup";
 
 type SharingOptions = {
   state: StudioState;
@@ -59,6 +61,10 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
    */
   async function publishToAgents() {
     if (!activePipeline || busy) return;
+    // Published pipelines run with the server's keys (agents and schedules). An unsaved import with HTTP or Fetch page
+    // blocks has not been reviewed yet, so ask first.
+    if (!isPipelineSaved(activePipeline) && sendsData({ graph: state.graph }, state.customBlocks)
+      && !window.confirm("This pipeline is unsaved and has HTTP API or Fetch page blocks. Once published, agents and schedules can run it with the server's keys. Review its blocks first. Publish anyway?")) return;
     let content: string;
     try { content = pipelineFileText(); }
     catch (e) { setError(e instanceof Error ? e.message : "Unable to publish this pipeline."); return; }
