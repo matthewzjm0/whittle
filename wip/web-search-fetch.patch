@@ -1,0 +1,676 @@
+diff --git a/web/lib/pipeline/limits.ts b/web/lib/pipeline/limits.ts
+index 1dbdf7f..d1245c4 100644
+--- a/web/lib/pipeline/limits.ts
++++ b/web/lib/pipeline/limits.ts
+@@ -63,6 +63,11 @@ const errors = {
+   customResponse: [502, "Custom API returned an invalid or oversized response."],
+   customDns: [502, "Unable to resolve the custom API endpoint."],
+   customTimeout: [504, "Custom API request timed out."],
++  fetchUrl: [400, "Fetch page needs an http(s) URL in its input or URL template."],
++  fetchType: [502, "Fetched page is not HTML, plain text or JSON."],
++  fetchRedirect: [502, "Fetched page redirected too many times or to a blocked location."],
++  searchQuery: [400, "Web search needs a non-empty query."],
++  searchKey: [400, "Brave Search needs an API key on the block (re-enter it after reloading, or set WHITTLE_BLOCK_KEY_<ID> for the CLI)."],
+   math: [400, "Arithmetic action requires a finite number and a non-zero divisor."],
+   check: [400, "A Check block failed on every retry. Adjust the check, its retry limit, or the wiring it loops over."],
+   join: [400, "A joined block never received all of its branch inputs; every incoming branch must be able to run."],
+diff --git a/web/lib/pipeline/provider.ts b/web/lib/pipeline/provider.ts
+index 0ae02a2..fbee245 100644
+--- a/web/lib/pipeline/provider.ts
++++ b/web/lib/pipeline/provider.ts
+@@ -1,5 +1,5 @@
+ import { lookup } from "node:dns/promises";
+-import { request as httpRequest } from "node:http";
++import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+ import { request as httpsRequest } from "node:https";
+ import { isIP } from "node:net";
+ import type { Complete, CompletionResult, CustomHttp, CustomHttpRequest, Message, ModelChoice, ModelConnection, ReasoningEffort, ToolCall, ToolSpec } from "./types";
+@@ -7,6 +7,7 @@ import { isLoopbackAddress, isPublicAddress, parseCustomEndpoint, parseEndpoint
+ import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
+ import { renderTemplate } from "./runner";
+ import { assertContext, isReasoningEffort, isReservedHeaderName, validateCompletion, validateCustomBlocks, validateModelConnection, validateModels, validateToolSpecs } from "./validation";
++import { BRAVE_SEARCH_ENDPOINT, extractTitle, FETCH_DEFAULT_MAX_CHARS, FETCH_MAX_REDIRECTS, formatFetchedPage, formatSearchResults, htmlToText, parseBraveResults, parseSearxngResults, pickUrl, SEARCH_DEFAULT_COUNT, SEARCH_QUERY_CHARS } from "./web";
+ 
+ type Address = { address: string; family: number };
+ export type Resolver = (hostname: string) => Promise<Address[]>;
+@@ -376,129 +377,297 @@ function customResponseText(body: unknown, responsePath?: string): string {
+   return text;
+ }
+ 
+-/** Executes only the endpoint explicitly configured on a custom HTTP action. */
++
++type GuardedResponse = { status: number; headers: IncomingHttpHeaders; body: Buffer; truncated: boolean };
++
++export interface GuardedRequestOptions {
++  method: string;
++  headers: Record<string, string>;
++  body?: string;
++  /** Response byte cap. Over the cap the request fails, or with truncate the body is cut at the cap. */
++  maxBytes: number;
++  truncate?: boolean;
++  resolve?: Resolver;
++  allowLoopback: boolean;
++  signal: AbortSignal;
++}
++
++function hostOf(url: URL): string {
++  return url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
++}
++
++function isLoopbackUrl(url: URL): boolean {
++  const host = hostOf(url);
++  return host === "localhost" || isLoopbackAddress(host);
++}
++
++/**
++ * The one guarded HTTP hop shared by HTTP API, Fetch page and Web search blocks. The URL must
++ * already have passed parseEndpoint/parseCustomEndpoint. Loopback needs the explicit opt-in; the
++ * hostname is resolved once and the connection is pinned to that vetted address. Redirects are
++ * never followed: non-2xx responses come back with an empty body so callers can decide.
++ */
++export async function guardedRequest(url: URL, options: GuardedRequestOptions): Promise<GuardedResponse> {
++  const hostname = hostOf(url);
++  if (isLoopbackUrl(url) && !options.allowLoopback) throw new PipelineError("loopback");
++  let pinned: Address;
++  try { pinned = await resolveEndpoint(url, options.resolve); }
++  catch (error) {
++    if (error instanceof PipelineError && error.code === "dns") throw new PipelineError("customDns");
++    throw error;
++  }
++  checkAbort(options.signal);
++  return new Promise<GuardedResponse>((resolve, reject) => {
++    const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
++    const headers: Record<string, string> = { ...options.headers, Host: url.host, "Accept-Encoding": "identity" };
++    if (options.body !== undefined) headers["Content-Length"] = String(Buffer.byteLength(options.body));
++    const request = transport({
++      hostname: pinned.address,
++      family: pinned.family,
++      port: url.port || (url.protocol === "https:" ? 443 : 80),
++      path: `${url.pathname}${url.search}`,
++      method: options.method,
++      headers,
++      agent: false,
++      ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
++      signal: options.signal,
++      maxHeaderSize: 16_384,
++    }, (response) => {
++      const status = response.statusCode ?? 0;
++      if (status < 200 || status >= 300) {
++        resolve({ status, headers: response.headers, body: Buffer.alloc(0), truncated: false });
++        response.destroy();
++        return;
++      }
++      const declaredSize = Number(response.headers["content-length"]);
++      if ((declaredSize > options.maxBytes && !options.truncate)
++        || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
++        reject(new PipelineError("customResponse"));
++        response.destroy();
++        return;
++      }
++      const chunks: Buffer[] = [];
++      let size = 0;
++      let done = false;
++      const finish = (truncated: boolean) => {
++        if (done) return;
++        done = true;
++        try {
++          checkAbort(options.signal);
++          resolve({ status, headers: response.headers, body: Buffer.concat(chunks), truncated });
++        } catch (error) { reject(error); }
++      };
++      response.on("data", (chunk: Buffer) => {
++        if (done) return;
++        if (size + chunk.length > options.maxBytes) {
++          if (options.truncate) {
++            chunks.push(chunk.subarray(0, options.maxBytes - size));
++            size = options.maxBytes;
++            finish(true);
++          } else {
++            done = true;
++            reject(new PipelineError("customResponse"));
++          }
++          response.destroy();
++        } else {
++          size += chunk.length;
++          chunks.push(chunk);
++        }
++      });
++      response.on("error", () => { if (!done) reject(new PipelineError("customProvider")); });
++      response.on("aborted", () => { if (!done) reject(new PipelineError("customProvider")); });
++      response.on("end", () => finish(false));
++    });
++    request.on("error", () => reject(new PipelineError("customProvider")));
++    request.end(options.body);
++  });
++}
++
++/** Runs a custom block request under the caller's signal plus a timeout, mapping failures to fixed messages. */
++async function withDeadline<T>(signal: AbortSignal, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
++  const controller = new AbortController();
++  let timedOut = false;
++  const onAbort = () => controller.abort();
++  signal.addEventListener("abort", onAbort, { once: true });
++  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
++  let rejectAbort: (() => void) | undefined;
++  try {
++    const aborted = new Promise<never>((_, reject) => {
++      rejectAbort = () => reject(new PipelineError(timedOut ? "timeout" : "cancelled"));
++      controller.signal.addEventListener("abort", rejectAbort, { once: true });
++    });
++    const result = await Promise.race([run(controller.signal), aborted]);
++    checkAbort(signal);
++    return result;
++  } catch (error) {
++    if (signal.aborted) throw new PipelineError("cancelled");
++    if (timedOut) throw new PipelineError("customTimeout");
++    throw safeError(error);
++  } finally {
++    clearTimeout(timer);
++    signal.removeEventListener("abort", onAbort);
++    if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
++  }
++}
++
++function parseJsonBody(body: Buffer): unknown {
++  try { return JSON.parse(body.toString("utf8")); }
++  catch { throw new PipelineError("customResponse"); }
++}
++
++/** Fetch targets: fragments are dropped, then the same rules as custom API URLs apply. */
++function parseFetchUrl(raw: string, base?: URL): URL {
++  let url: URL;
++  try { url = new URL(raw, base); } catch { throw new PipelineError(base ? "fetchRedirect" : "fetchUrl"); }
++  url.hash = "";
++  return parseCustomEndpoint(url.href);
++}
++
++function decodeBody(body: Buffer, contentType: string): string {
++  const charset = /charset\s*=\s*"?([\w.:-]+)/i.exec(contentType)?.[1];
++  try { return new TextDecoder(charset ?? "utf-8").decode(body); }
++  catch { return new TextDecoder("utf-8").decode(body); }
++}
++
++type CustomOptions = { resolve?: Resolver; allowLoopback: boolean; braveEndpoint?: string };
++
++async function runHttpAction(request: CustomHttpRequest, options: CustomOptions, signal: AbortSignal): Promise<string> {
++  const { definition, input, value, variables } = request;
++  if (definition.action.kind !== "http") throw new PipelineError("custom");
++  const action = definition.action;
++  const url = parseCustomEndpoint(action.url);
++  if (isLoopbackUrl(url) && !options.allowLoopback) throw new PipelineError("loopback");
++  let payload: string | undefined;
++  if (action.bodyTemplate !== undefined) {
++    const rendered = renderTemplate(action.bodyTemplate, input, value, variables);
++    try { payload = JSON.stringify(JSON.parse(rendered)); }
++    catch { throw new PipelineError("custom"); }
++    if (Buffer.byteLength(payload) > LIMITS.providerBytes) throw new PipelineError("custom");
++  }
++  const headers: Record<string, string> = { Accept: "application/json", "Content-Type": "application/json" };
++  // Configured headers are validation-allowlisted; re-check so a bypassed
++  // definition can never replace transport or credential headers.
++  for (const [name, headerValue] of Object.entries(action.headers ?? {})) {
++    if (!isReservedHeaderName(name)) headers[name] = headerValue;
++  }
++  if (definition.apiKey) {
++    const authHeader = action.authHeader ?? "Authorization";
++    const defaultPrefix = authHeader.toLowerCase() === "authorization" ? "Bearer " : "";
++    headers[authHeader] = `${action.authPrefix ?? defaultPrefix}${definition.apiKey}`;
++  }
++  const response = await guardedRequest(url, {
++    method: action.method, headers, body: payload, maxBytes: LIMITS.providerBytes,
++    resolve: options.resolve, allowLoopback: options.allowLoopback, signal,
++  });
++  if (response.status < 200 || response.status >= 300) throw new PipelineError("customProvider");
++  return customResponseText(parseJsonBody(response.body), action.responsePath);
++}
++
++async function runFetchAction(request: CustomHttpRequest, options: CustomOptions, signal: AbortSignal): Promise<string> {
++  const { definition, input, value, variables } = request;
++  if (definition.action.kind !== "fetch") throw new PipelineError("custom");
++  const maxChars = definition.action.maxChars ?? FETCH_DEFAULT_MAX_CHARS;
++  const raw = pickUrl(renderTemplate(definition.action.urlTemplate ?? "{{value}}", input, value, variables));
++  if (!raw) throw new PipelineError("fetchUrl");
++  let url = parseFetchUrl(raw);
++  // A public page may never bounce the server onto loopback, even when loopback is enabled.
++  const loopbackOrigin = isLoopbackUrl(url);
++  for (let hop = 0; ; hop++) {
++    const response = await guardedRequest(url, {
++      method: "GET",
++      headers: { Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8", "User-Agent": "whittle-fetch/1" },
++      maxBytes: LIMITS.providerBytes, truncate: true,
++      resolve: options.resolve, allowLoopback: options.allowLoopback, signal,
++    });
++    if ([301, 302, 303, 307, 308].includes(response.status)) {
++      const location = response.headers.location;
++      if (hop >= FETCH_MAX_REDIRECTS || typeof location !== "string" || !location) throw new PipelineError("fetchRedirect");
++      const next = parseFetchUrl(location, url);
++      if (isLoopbackUrl(next) && !loopbackOrigin) throw new PipelineError("fetchRedirect");
++      url = next;
++      continue;
++    }
++    if (response.status < 200 || response.status >= 300) throw new PipelineError("customProvider");
++    const contentType = String(response.headers["content-type"] ?? "").toLowerCase();
++    const mediaType = contentType.split(";", 1)[0].trim();
++    const decoded = decodeBody(response.body, contentType);
++    let title = "";
++    let text: string;
++    if (mediaType === "text/html" || mediaType === "application/xhtml+xml") {
++      title = extractTitle(decoded);
++      text = htmlToText(decoded, url.href);
++    } else if (mediaType === "text/plain") {
++      text = decoded.trim();
++    } else if (mediaType === "application/json" || /^application\/[\w.+-]+\+json$/.test(mediaType)) {
++      try { text = response.truncated ? decoded : JSON.stringify(JSON.parse(decoded), null, 2); }
++      catch { text = decoded; }
++    } else {
++      throw new PipelineError("fetchType");
++    }
++    if (response.truncated) text += "\n\n[Download stopped at the size limit; the page continues.]";
++    return formatFetchedPage(title, url.href, text, maxChars);
++  }
++}
++
++async function runSearchAction(request: CustomHttpRequest, options: CustomOptions, signal: AbortSignal): Promise<string> {
++  const { definition, input, value, variables } = request;
++  if (definition.action.kind !== "search") throw new PipelineError("custom");
++  const action = definition.action;
++  const query = renderTemplate(action.queryTemplate ?? "{{value}}", input, value, variables)
++    .replace(/\s+/g, " ").trim().slice(0, SEARCH_QUERY_CHARS).trim();
++  if (!query) throw new PipelineError("searchQuery");
++  const count = action.count ?? SEARCH_DEFAULT_COUNT;
++  const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "whittle-search/1" };
++  let url: URL;
++  if (action.provider === "brave") {
++    if (!definition.apiKey) throw new PipelineError("searchKey");
++    url = parseCustomEndpoint(options.braveEndpoint ?? BRAVE_SEARCH_ENDPOINT);
++    url.searchParams.set("q", query);
++    url.searchParams.set("count", String(count));
++    headers["X-Subscription-Token"] = definition.apiKey;
++  } else {
++    const base = parseEndpoint(action.baseUrl ?? "");
++    url = new URL(`${base.origin}${base.pathname.replace(/\/+$/, "")}/search`);
++    url.searchParams.set("q", query);
++    url.searchParams.set("format", "json");
++  }
++  const response = await guardedRequest(url, {
++    method: "GET", headers, maxBytes: LIMITS.providerBytes,
++    resolve: options.resolve, allowLoopback: options.allowLoopback, signal,
++  });
++  if (response.status < 200 || response.status >= 300) throw new PipelineError("customProvider");
++  const body = parseJsonBody(response.body);
++  const found = action.provider === "brave" ? parseBraveResults(body) : parseSearxngResults(body);
++  return formatSearchResults(query, found, count);
++}
++
++/** Executes HTTP API, Fetch page and Web search custom blocks through the shared guarded transport. */
+ export function createCustomHttp(options: {
+   resolve?: Resolver;
+   timeoutMs?: number;
+   allowLoopback?: boolean;
++  /** Test hook: replaces the Brave Search API URL (still guarded like any other endpoint). */
++  braveEndpoint?: string;
+ } = {}): CustomHttp {
+   const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
+-  return async ({ definition, input, value, variables, signal }: CustomHttpRequest) => {
++  return async (request: CustomHttpRequest) => {
++    const { definition, signal } = request;
+     checkAbort(signal);
+     validateCustomBlocks([definition]);
+-    if (definition.action.kind !== "http") throw new PipelineError("custom");
+-    const action = definition.action;
+-    const url = parseCustomEndpoint(action.url);
+-    const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+-    const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
+-    if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
+-    let payload: string | undefined;
+-    if (action.bodyTemplate !== undefined) {
+-      const rendered = renderTemplate(action.bodyTemplate, input, value, variables);
+-      try { payload = JSON.stringify(JSON.parse(rendered)); }
+-      catch { throw new PipelineError("custom"); }
+-      if (Buffer.byteLength(payload) > LIMITS.providerBytes) throw new PipelineError("custom");
+-    }
+-
+-    const controller = new AbortController();
+-    let timedOut = false;
+-    const onAbort = () => controller.abort();
+-    signal.addEventListener("abort", onAbort, { once: true });
+-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+-    let rejectAbort: (() => void) | undefined;
+-    try {
+-      const aborted = new Promise<never>((_, reject) => {
+-        rejectAbort = () => reject(new PipelineError(timedOut ? "timeout" : "cancelled"));
+-        controller.signal.addEventListener("abort", rejectAbort, { once: true });
+-      });
+-      const operation = async (): Promise<string> => {
+-        let pinned: Address;
+-        try { pinned = await resolveEndpoint(url, options.resolve); }
+-        catch (error) {
+-          if (error instanceof PipelineError && error.code === "dns") throw new PipelineError("customDns");
+-          throw error;
+-        }
+-        checkAbort(controller.signal);
+-        return new Promise<string>((resolve, reject) => {
+-          const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
+-          const headers: Record<string, string> = {
+-            Host: url.host,
+-            Accept: "application/json",
+-            "Accept-Encoding": "identity",
+-            "Content-Type": "application/json",
+-          };
+-          // Configured headers are validation-allowlisted; re-check so a bypassed
+-          // definition can never replace transport or credential headers.
+-          for (const [name, headerValue] of Object.entries(action.headers ?? {})) {
+-            if (!isReservedHeaderName(name)) headers[name] = headerValue;
+-          }
+-          if (payload !== undefined) headers["Content-Length"] = String(Buffer.byteLength(payload));
+-          if (definition.apiKey) {
+-            const authHeader = action.authHeader ?? "Authorization";
+-            const defaultPrefix = authHeader.toLowerCase() === "authorization" ? "Bearer " : "";
+-            headers[authHeader] = `${action.authPrefix ?? defaultPrefix}${definition.apiKey}`;
+-          }
+-          const request = transport({
+-            hostname: pinned.address,
+-            family: pinned.family,
+-            port: url.port || (url.protocol === "https:" ? 443 : 80),
+-            path: `${url.pathname}${url.search}`,
+-            method: action.method,
+-            headers,
+-            agent: false,
+-            ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
+-            signal: controller.signal,
+-            maxHeaderSize: 16_384,
+-          }, (response) => {
+-            if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+-              reject(new PipelineError("customProvider"));
+-              response.destroy();
+-              return;
+-            }
+-            const declaredSize = Number(response.headers["content-length"]);
+-            if (declaredSize > LIMITS.providerBytes
+-              || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
+-              reject(new PipelineError("customResponse"));
+-              response.destroy();
+-              return;
+-            }
+-            const chunks: Buffer[] = [];
+-            let size = 0;
+-            response.on("data", (chunk: Buffer) => {
+-              size += chunk.length;
+-              if (size > LIMITS.providerBytes) {
+-                reject(new PipelineError("customResponse"));
+-                response.destroy();
+-              } else chunks.push(chunk);
+-            });
+-            response.on("error", () => reject(new PipelineError("customProvider")));
+-            response.on("aborted", () => reject(new PipelineError("customProvider")));
+-            response.on("end", () => {
+-              try {
+-                checkAbort(controller.signal);
+-                const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+-                resolve(customResponseText(body, action.responsePath));
+-              } catch (error) {
+-                reject(error instanceof PipelineError ? error : new PipelineError("customResponse"));
+-              }
+-            });
+-          });
+-          request.on("error", () => reject(new PipelineError("customProvider")));
+-          request.end(payload);
+-        });
+-      };
+-      const result = await Promise.race([operation(), aborted]);
+-      checkAbort(signal);
+-      return result;
+-    } catch (error) {
+-      if (signal.aborted) throw new PipelineError("cancelled");
+-      if (timedOut) throw new PipelineError("customTimeout");
+-      throw safeError(error);
+-    } finally {
+-      clearTimeout(timer);
+-      signal.removeEventListener("abort", onAbort);
+-      if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
++    const resolved: CustomOptions = {
++      resolve: options.resolve,
++      allowLoopback: options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true"),
++      braveEndpoint: options.braveEndpoint,
++    };
++    const kind = definition.action.kind;
++    const run = kind === "http" ? runHttpAction : kind === "fetch" ? runFetchAction : kind === "search" ? runSearchAction : undefined;
++    if (!run) throw new PipelineError("custom");
++    if (kind === "http") {
++      // Configuration errors surface before any timer starts, as before.
++      const url = parseCustomEndpoint((definition.action as { url: string }).url);
++      if (isLoopbackUrl(url) && !resolved.allowLoopback) throw new PipelineError("loopback");
+     }
++    return withDeadline(signal, timeoutMs, (inner) => run(request, resolved, inner));
+   };
+ }
+ 
+diff --git a/web/lib/pipeline/runner.ts b/web/lib/pipeline/runner.ts
+index ca6c496..9a2be81 100644
+--- a/web/lib/pipeline/runner.ts
++++ b/web/lib/pipeline/runner.ts
+@@ -447,7 +447,7 @@ export async function* runPipeline(options: {
+             : action.operation === "multiply" ? current * action.operand : current / action.operand;
+         if (!Number.isFinite(result)) throw new PipelineError("math");
+         value = String(result);
+-      } else if (action?.kind === "http") {
++      } else if (action?.kind === "http" || action?.kind === "fetch" || action?.kind === "search") {
+         if (!customHttp || !definition) throw new PipelineError("customProvider");
+         value = await customHttp({ definition, input, value, variables, signal });
+         checkAbort(signal);
+diff --git a/web/lib/pipeline/types.ts b/web/lib/pipeline/types.ts
+index 058bda2..825dcc5 100644
+--- a/web/lib/pipeline/types.ts
++++ b/web/lib/pipeline/types.ts
+@@ -124,7 +124,11 @@ export type CustomAction =
+       authPrefix?: string;
+       headers?: Record<string, string>;
+     }
+-  | { kind: "cost" };
++  | { kind: "cost" }
++  /** GET one web page through the guarded transport; urlTemplate defaults to the incoming value. */
++  | { kind: "fetch"; urlTemplate?: string; maxChars?: number }
++  /** Web search; baseUrl is required for SearXNG and absent for Brave (which uses the block's apiKey). */
++  | { kind: "search"; provider: "searxng" | "brave"; queryTemplate?: string; count?: number; baseUrl?: string };
+ 
+ export interface CustomBlockDefinition {
+   id: string;
+diff --git a/web/lib/pipeline/validation.ts b/web/lib/pipeline/validation.ts
+index 221b6df..301bf9c 100644
+--- a/web/lib/pipeline/validation.ts
++++ b/web/lib/pipeline/validation.ts
+@@ -6,6 +6,7 @@ import { LIMITS, PipelineError } from "./limits";
+ import { isDelegationAuto } from "./delegation";
+ import { checkInputProblems, isCheckOperator } from "./check";
+ import { parseCustomEndpoint, parseEndpoint } from "./endpoint";
++import { FETCH_MAX_MAX_CHARS, FETCH_MIN_MAX_CHARS, SEARCH_MAX_COUNT } from "./web";
+ 
+ function record(value: unknown): value is Record<string, unknown> {
+   return value !== null && typeof value === "object" && !Array.isArray(value)
+@@ -159,6 +160,21 @@ function validateCustomAction(value: unknown): asserts value is CustomAction {
+     parseCustomEndpoint(value.url);
+   } else if (value.kind === "cost") {
+     if (!keys(value, ["kind"])) throw new PipelineError("custom");
++  } else if (value.kind === "fetch") {
++    if (!keys(value, ["kind", "urlTemplate", "maxChars"])
++      || !optionalText(value.urlTemplate, 2048)
++      || !(value.maxChars === undefined || integer(value.maxChars, FETCH_MIN_MAX_CHARS, FETCH_MAX_MAX_CHARS))) {
++      throw new PipelineError("custom");
++    }
++  } else if (value.kind === "search") {
++    if (!keys(value, ["kind", "provider", "queryTemplate", "count", "baseUrl"])
++      || !["searxng", "brave"].includes(value.provider as string)
++      || !optionalText(value.queryTemplate, 2048)
++      || !(value.count === undefined || integer(value.count, 1, SEARCH_MAX_COUNT))
++      || (value.provider === "searxng" ? !text(value.baseUrl, 2048, 1) : value.baseUrl !== undefined)) {
++      throw new PipelineError("custom");
++    }
++    if (value.provider === "searxng") parseEndpoint(value.baseUrl as string);
+   } else {
+     throw new PipelineError("custom");
+   }
+@@ -177,6 +193,7 @@ export function validateCustomBlocks(value: unknown): asserts value is CustomBlo
+     validateCustomAction(block.action);
+     if (block.apiKey !== undefined) {
+       const action = block.action as CustomAction;
++      if (action.kind === "search" && action.provider === "brave") { ids.add(block.id); continue; }
+       if (action.kind !== "http") throw new PipelineError("custom");
+       const authHeader = (action.authHeader ?? "Authorization").toLowerCase();
+       if (action.headers && Object.keys(action.headers).some((name) => name.toLowerCase() === authHeader)) throw new PipelineError("custom");
+diff --git a/web/lib/pipeline/web.ts b/web/lib/pipeline/web.ts
+new file mode 100644
+index 0000000..5d88926
+--- /dev/null
++++ b/web/lib/pipeline/web.ts
+@@ -0,0 +1,151 @@
++/**
++ * Pure helpers for the Web search and Fetch page custom blocks: HTML-to-text extraction, URL
++ * picking and search result formatting. No network and no Node APIs, so this module stays
++ * browser-safe; the guarded transport lives in provider.ts.
++ */
++
++export const FETCH_DEFAULT_MAX_CHARS = 20_000;
++export const FETCH_MIN_MAX_CHARS = 500;
++export const FETCH_MAX_MAX_CHARS = 100_000;
++export const FETCH_MAX_REDIRECTS = 3;
++export const SEARCH_DEFAULT_COUNT = 5;
++export const SEARCH_MAX_COUNT = 10;
++export const SEARCH_QUERY_CHARS = 400;
++export const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
++
++const NAMED_ENTITIES: Record<string, string> = {
++  amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", ndash: "–", mdash: "—",
++  hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", laquo: "«", raquo: "»",
++  copy: "©", reg: "®", trade: "™", middot: "·", bull: "•", deg: "°", times: "×", divide: "÷",
++  euro: "€", pound: "£", yen: "¥", cent: "¢", sect: "§", para: "¶", shy: "",
++};
++
++/** Decodes numeric and common named HTML entities; unknown entities are left as written. */
++export function decodeEntities(text: string): string {
++  return text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (match, body: string) => {
++    if (body[0] === "#") {
++      const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
++      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "�";
++      return String.fromCodePoint(code);
++    }
++    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
++  });
++}
++
++function stripTags(html: string): string {
++  return decodeEntities(html.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
++}
++
++function attribute(tag: string, name: string): string | undefined {
++  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
++  return match ? decodeEntities(match[1] ?? match[2] ?? match[3] ?? "") : undefined;
++}
++
++function absoluteLink(href: string, base: string): string | undefined {
++  try {
++    const url = new URL(href.trim(), base);
++    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
++    url.hash = "";
++    return url.href;
++  } catch {
++    return undefined;
++  }
++}
++
++/** Page title from <title>, falling back to the first <h1>. */
++export function extractTitle(html: string): string {
++  const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1];
++  const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(html)?.[1];
++  return stripTags(title ?? heading ?? "").slice(0, 300);
++}
++
++const REMOVED_ELEMENTS = ["script", "style", "noscript", "template", "svg", "math", "iframe", "object", "embed", "canvas",
++  "head", "nav", "header", "footer", "aside", "form", "button", "select", "textarea", "dialog"];
++
++/**
++ * Converts HTML to readable text. Scripts are never executed: the markup is only scanned with
++ * regular expressions. Scripts, styles, navigation and other chrome are dropped; headings become
++ * markdown headings, list items become "- " lines, and links become "text (absolute url)".
++ */
++export function htmlToText(html: string, baseUrl: string): string {
++  let body = html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, " ");
++  for (const name of REMOVED_ELEMENTS) {
++    body = body.replace(new RegExp(`<${name}\\b[^>]*>[\\s\\S]*?<\\/${name}\\s*>`, "gi"), " ");
++    // An unclosed script or style would otherwise leak its source as text.
++    body = body.replace(new RegExp(`<${name}\\b[^>]*>[\\s\\S]*$`, "i"), (rest) => ["script", "style"].includes(name) ? " " : rest);
++  }
++  const main = /<main\b[^>]*>([\s\S]*?)<\/main\s*>/i.exec(body)?.[1] ?? /<article\b[^>]*>([\s\S]*?)<\/article\s*>/i.exec(body)?.[1];
++  if (main && stripTags(main).length > 200) body = main;
++  body = body.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (_match, attrs: string, inner: string) => {
++    const label = stripTags(inner);
++    const href = attribute(` ${attrs}`, "href");
++    const link = href === undefined || href.trim().startsWith("#") ? undefined : absoluteLink(href, baseUrl);
++    if (!label) return " ";
++    return link && link !== label ? ` ${label.replace(/[<>]/g, "")} (${link}) ` : ` ${label.replace(/[<>]/g, "")} `;
++  });
++  body = body
++    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi, (_match, level: string, inner: string) => `\n\n${"#".repeat(Number(level))} ${stripTags(inner)}\n\n`)
++    .replace(/<li\b[^>]*>/gi, "\n- ")
++    .replace(/<br\s*\/?>/gi, "\n")
++    .replace(/<\/?(?:p|div|section|article|main|ul|ol|table|tr|blockquote|pre|figure|figcaption|dl|dt|dd|hr)\b[^>]*>/gi, "\n\n")
++    .replace(/<\/?(?:td|th)\b[^>]*>/gi, " ")
++    .replace(/<[^>]*>/g, "");
++  return decodeEntities(body)
++    .replace(/[\t\f\v\r  ]+/g, " ")
++    .split("\n").map((line) => line.trim()).join("\n")
++    .replace(/\n- (?=\n|$)/g, "\n")
++    .replace(/\n{3,}/g, "\n\n")
++    .trim();
++}
++
++/** The URL a Fetch page block requests: the whole rendered text if it is a URL, otherwise its first http(s) URL. */
++export function pickUrl(rendered: string): string | undefined {
++  const trimmed = rendered.trim();
++  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed;
++  return /https?:\/\/[^\s<>"'`)\]]+/i.exec(trimmed)?.[0]?.replace(/[.,;:!?]+$/, "");
++}
++
++/** Truncates to maxChars and appends an explicit note so downstream steps know text is missing. */
++export function truncateWithNote(text: string, maxChars: number): string {
++  if (text.length <= maxChars) return text;
++  return `${text.slice(0, maxChars).trimEnd()}\n\n[Truncated: showing the first ${maxChars} of ${text.length} characters.]`;
++}
++
++export function formatFetchedPage(title: string, finalUrl: string, text: string, maxChars: number): string {
++  const head = `${title ? `# ${title}\n` : ""}URL: ${finalUrl}\n\n`;
++  return head + truncateWithNote(text || "(No readable text found.)", maxChars);
++}
++
++export interface SearchResult { title: string; url: string; snippet: string }
++
++function results(raw: unknown, pick: (entry: Record<string, unknown>) => unknown[]): SearchResult[] {
++  if (!Array.isArray(raw)) return [];
++  return raw.flatMap((entry) => {
++    if (!entry || typeof entry !== "object") return [];
++    const [title, url, snippet] = pick(entry as Record<string, unknown>);
++    if (typeof url !== "string" || !/^https?:\/\//i.test(url) || /\s/.test(url)) return [];
++    return [{
++      title: typeof title === "string" ? stripTags(title).slice(0, 300) : "",
++      url: url.slice(0, 2048),
++      snippet: typeof snippet === "string" ? stripTags(snippet).slice(0, 600) : "",
++    }];
++  });
++}
++
++/** SearXNG JSON format: { results: [{ title, url, content }] }. */
++export function parseSearxngResults(body: unknown): SearchResult[] {
++  return results((body as { results?: unknown } | null)?.results, (entry) => [entry.title, entry.url, entry.content]);
++}
++
++/** Brave Search API: { web: { results: [{ title, url, description }] } }; descriptions carry <strong> markup. */
++export function parseBraveResults(body: unknown): SearchResult[] {
++  return results((body as { web?: { results?: unknown } } | null)?.web?.results, (entry) => [entry.title, entry.url, entry.description]);
++}
++
++/** Numbered markdown list; each result's URL is on its own line so a Fetch page block can pick the first. */
++export function formatSearchResults(query: string, found: SearchResult[], count: number): string {
++  const shown = found.slice(0, count);
++  if (!shown.length) return `No search results for "${query}".`;
++  return [`Search results for "${query}":`, "", ...shown.map((result, index) =>
++    [`${index + 1}. ${result.title || result.url}`, `   ${result.url}`, ...(result.snippet ? [`   ${result.snippet}`] : [])].join("\n"))].join("\n");
++}

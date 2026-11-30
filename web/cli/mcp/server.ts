@@ -1,6 +1,8 @@
 // Stdio transport wiring for the Whittle MCP server. All behaviour lives in handlers.ts; this file
 // only declares the tools, maps handler results to MCP content, and manages process lifetime.
 // Stdout carries the protocol, so diagnostics go to stderr only.
+import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -25,8 +27,9 @@ async function respond(work: () => Promise<unknown>): Promise<ToolResult> {
 export async function startMcpServer(options: { dir?: string; version: string }): Promise<void> {
   const env = process.env;
   const configured = options.dir ?? env.WHITTLE_PIPELINES_DIR;
-  if (!configured || !configured.trim()) throw new UsageError("Set WHITTLE_PIPELINES_DIR or pass --dir with the folder of .whittle.json files.");
-  const dir = path.resolve(configured);
+  // Default folder so the server works straight after a plugin install: ~/.whittle/pipelines.
+  const dir = configured && configured.trim() ? path.resolve(configured) : path.join(os.homedir(), ".whittle", "pipelines");
+  await fs.mkdir(dir, { recursive: true }).catch(() => { throw new UsageError(`Cannot create the pipelines folder ${dir}.`); });
   const config = mcpConfigFromEnv(env);
   const workspace = env.PIPELINE_WORKSPACE && env.PIPELINE_WORKSPACE.trim()
     ? path.resolve(env.PIPELINE_WORKSPACE) : path.join(dir, ".pipeline-workspace");
@@ -68,6 +71,24 @@ export async function startMcpServer(options: { dir?: string; version: string })
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, (args) => respond(() => handlers.runPipeline(args)));
+
+  server.registerTool("save_pipeline", {
+    title: "Save pipeline",
+    description: "Save a pipeline into the pipelines folder so it can be listed and run. content is a .whittle.json file or shared pipeline text (Markdown with a whittle-pipeline block, as produced by Whittle's Copy as text or get_pipeline). API keys are never stored. Refuses to replace an existing file unless overwrite is true.",
+    inputSchema: {
+      content: z.string().min(1).describe("Pipeline JSON (format \"whittle.pipeline\", version 1) or shared pipeline Markdown."),
+      file_name: z.string().max(200).optional().describe("File name to save as (default: from the pipeline name)."),
+      overwrite: z.boolean().optional().describe("Replace an existing file with the same name."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, (args) => respond(() => handlers.savePipeline(args)));
+
+  server.registerTool("get_pipeline", {
+    title: "Get pipeline",
+    description: "Return a saved pipeline as shareable Markdown (readable steps, instructions, wiring and required models, plus the importable data block) or as raw JSON, for reading, editing or sharing.",
+    inputSchema: { name: nameField, format: z.enum(["markdown", "json"]).optional().describe("markdown (default) or json") },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, (args) => respond(() => handlers.getPipeline(args)));
 
   server.registerTool("get_run", {
     title: "Get run",

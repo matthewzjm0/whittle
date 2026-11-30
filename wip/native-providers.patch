@@ -1,0 +1,763 @@
+diff --git a/web/cli/keys.ts b/web/cli/keys.ts
+index 5838420..4ae9d1c 100644
+--- a/web/cli/keys.ts
++++ b/web/cli/keys.ts
+@@ -4,11 +4,14 @@ import type { CustomBlockDefinition, StudioModel } from "../lib/pipeline/types";
+ 
+ export type Env = Readonly<Record<string, string | undefined>>;
+ 
+-/** Hosts with a well-known key variable. Matching is on the exact hostname or a subdomain of it. */
++/** Hosts with well-known key variables (a host may list several, consulted in order). Matching is on the exact hostname or a subdomain of it. */
+ export const HOST_KEY_VARS: ReadonlyArray<readonly [host: string, variable: string]> = [
+   ["openrouter.ai", "OPENROUTER_API_KEY"],
+   ["api.openai.com", "OPENAI_API_KEY"],
+   ["api.deepseek.com", "DEEPSEEK_API_KEY"],
++  ["api.anthropic.com", "ANTHROPIC_API_KEY"],
++  ["generativelanguage.googleapis.com", "GEMINI_API_KEY"],
++  ["generativelanguage.googleapis.com", "GOOGLE_API_KEY"],
+ ];
+ export const FALLBACK_KEY_VAR = "WHITTLE_API_KEY";
+ /** Comma-separated extra hostnames that may receive the generic variables (WHITTLE_KEY_<ID>, WHITTLE_API_KEY). */
+@@ -59,9 +62,9 @@ export function genericKeysAllowed(baseUrl: string, env: Env): boolean {
+ /** The variables consulted for a model, in priority order. */
+ export function modelKeyVars(model: Pick<StudioModel, "id" | "baseUrl">, env: Env = {}): string[] {
+   const host = hostOf(model.baseUrl);
+-  const hostVar = host === undefined ? undefined : HOST_KEY_VARS.find(([known]) => hostMatches(host, known))?.[1];
++  const hostVars = host === undefined ? [] : HOST_KEY_VARS.filter(([known]) => hostMatches(host, known)).map(([, variable]) => variable);
+   const generic = genericKeysAllowed(model.baseUrl, env);
+-  return [...(generic ? [modelKeyVar(model.id)] : []), ...(hostVar ? [hostVar] : []), ...(generic ? [FALLBACK_KEY_VAR] : [])];
++  return [...(generic ? [modelKeyVar(model.id)] : []), ...hostVars, ...(generic ? [FALLBACK_KEY_VAR] : [])];
+ }
+ 
+ export type KeyLookup = { key?: string; variable?: string; invalid?: string };
+diff --git a/web/components/pipeline/ModelDialog.tsx b/web/components/pipeline/ModelDialog.tsx
+index fc28efc..c416d0f 100644
+--- a/web/components/pipeline/ModelDialog.tsx
++++ b/web/components/pipeline/ModelDialog.tsx
+@@ -1,11 +1,30 @@
+ import { useEffect, useRef, useState } from "react";
+ import { LIMITS } from "@/lib/pipeline";
+-import type { ModelChoice, StudioModel } from "@/lib/pipeline";
++import type { ModelApi, ModelChoice, StudioModel } from "@/lib/pipeline";
+ import { parseEndpoint } from "@/lib/pipeline/endpoint";
+ import { validateModels } from "@/lib/pipeline/validation";
+ import { Field } from "./Field";
+ import s from "./studio.module.css";
+ 
++/** Provider presets: default base URL and the wire format each speaks. "custom" is any OpenAI-compatible endpoint. */
++const PROVIDERS: Record<string, { baseUrl: string; api?: ModelApi }> = {
++  openrouter: { baseUrl: "https://openrouter.ai/api/v1" },
++  openai: { baseUrl: "https://api.openai.com/v1" },
++  deepseek: { baseUrl: "https://api.deepseek.com" },
++  anthropic: { baseUrl: "https://api.anthropic.com", api: "anthropic" },
++  gemini: { baseUrl: "https://generativelanguage.googleapis.com", api: "gemini" },
++  custom: { baseUrl: "" },
++};
++
++function initialProvider(existing?: StudioModel): string {
++  if (!existing) return "openrouter";
++  if (existing.api === "anthropic") return "anthropic";
++  if (existing.api === "gemini") return "gemini";
++  return existing.baseUrl.includes("openrouter.ai") ? "openrouter"
++    : existing.baseUrl.includes("api.openai.com") ? "openai"
++      : existing.baseUrl.includes("api.deepseek.com") ? "deepseek" : "custom";
++}
++
+ function isModelChoice(value: unknown): value is ModelChoice {
+   return !!value && typeof value === "object" && "id" in value && "name" in value
+     && typeof value.id === "string" && typeof value.name === "string"
+@@ -14,9 +33,9 @@ function isModelChoice(value: unknown): value is ModelChoice {
+ 
+ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDelete }: { existing?: StudioModel; configuredModels: StudioModel[]; onSave: (model: StudioModel) => void; onClose: () => void; onDelete: (id: string) => void }) {
+   const [form, setForm] = useState<StudioModel>(existing ?? { id: "", name: "", model: "", baseUrl: "https://openrouter.ai/api/v1", contextWindow: 32768, apiKey: configuredModels.find((model) => model.baseUrl === "https://openrouter.ai/api/v1" && model.apiKey)?.apiKey ?? "" });
+-  const [provider, setProvider] = useState(existing?.baseUrl.includes("openrouter.ai") ? "openrouter"
+-    : existing?.baseUrl.includes("api.openai.com") ? "openai"
+-      : existing?.baseUrl.includes("api.deepseek.com") ? "deepseek" : existing ? "custom" : "openrouter");
++  const [provider, setProvider] = useState(initialProvider(existing));
++  const api = PROVIDERS[provider]?.api;
++  const openAiWire = api === undefined;
+   const [showKey, setShowKey] = useState(false);
+   const [modelChoices, setModelChoices] = useState<ModelChoice[]>([]);
+   const [screen, setScreen] = useState<"connect" | "choose" | "manual">("connect");
+@@ -44,9 +63,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+ 
+   function changeProvider(value: string) {
+     setProvider(value);
+-    const baseUrl = value === "openrouter" ? "https://openrouter.ai/api/v1"
+-      : value === "openai" ? "https://api.openai.com/v1"
+-        : value === "deepseek" ? "https://api.deepseek.com" : "";
++    const baseUrl = PROVIDERS[value]?.baseUrl ?? "";
+     setForm((previous) => ({ ...previous, baseUrl, apiKey: keyForEndpoint(baseUrl) }));
+     setModelChoices([]);
+     setError("");
+@@ -60,7 +77,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+       if (form.apiKey && !/^[\x21-\x7e]*$/.test(form.apiKey)) throw new Error("The API key contains spaces or invalid characters.");
+       const response = await fetch("/api/pipeline", {
+         method: "POST", headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({ mode: "models", connection: { baseUrl: form.baseUrl.trim(), ...(form.apiKey ? { apiKey: form.apiKey } : {}) } }),
++        body: JSON.stringify({ mode: "models", connection: { baseUrl: form.baseUrl.trim(), ...(form.apiKey ? { apiKey: form.apiKey } : {}), ...(api ? { api } : {}) } }),
+       });
+       const data = await response.json();
+       if (!response.ok) throw new Error(data.error || "Could not load models from this endpoint.");
+@@ -95,7 +112,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+         model: choice.id,
+         baseUrl: form.baseUrl.trim().replace(/\/+$/, ""),
+         contextWindow: choice.contextWindow ?? form.contextWindow ?? 32768,
+-        outputTokenField: form.outputTokenField ?? "max_tokens",
++        ...(api ? { api } : { outputTokenField: form.outputTokenField ?? "max_tokens" }),
+         ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+         ...(input !== undefined ? { inputCostPerMillion: input } : {}),
+         ...(output !== undefined ? { outputCostPerMillion: output } : {}),
+@@ -119,7 +136,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+       <div className={s.advancedModel}><details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}><summary>Advanced model settings</summary>
+         <div className={s.advancedModelFields}>
+           <Field label="Fallback context window"><input type="number" min={LIMITS.minContextTokens} max={LIMITS.contextTokens} step={1} value={form.contextWindow} onChange={(event) => setForm({ ...form, contextWindow: Number(event.target.value) })} /></Field>
+-          <Field label="Output token parameter"><select value={form.outputTokenField ?? "max_tokens"} onChange={(event) => setForm({ ...form, outputTokenField: event.target.value as StudioModel["outputTokenField"] })}><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></Field>
++          {openAiWire && <Field label="Output token parameter"><select value={form.outputTokenField ?? "max_tokens"} onChange={(event) => setForm({ ...form, outputTokenField: event.target.value as StudioModel["outputTokenField"] })}><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></Field>}
+           <Field label="Input cost (USD per 1M tokens)" hint="Used by existing saved Delegated blocks to rank models by token cost. Leave blank when unknown."><input type="number" min={0} max={1_000_000} step="any" value={inputCost} placeholder="0.15" onChange={(event) => setInputCost(event.target.value)} /></Field>
+           <Field label="Output cost (USD per 1M tokens)"><input type="number" min={0} max={1_000_000} step="any" value={outputCost} placeholder="0.60" onChange={(event) => setOutputCost(event.target.value)} /></Field>
+         </div>
+@@ -135,7 +152,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+       <div className={s.dialogHeading}><div><span className={s.eyebrow}>{screen === "manual" ? "MANUAL MODEL SETUP" : "CONNECT A PROVIDER"}</span><h2 id="model-dialog-title">{existing ? "Select a model" : "Add a model"}</h2></div><button type="button" className={s.closeButton} onClick={onClose} aria-label="Close model connection">&times;</button></div>
+       <p className={s.dialogIntro}>Connect once, then choose from the available model list. Usage is billed to the provider account for this API key.</p>
+       {screen === "connect" ? <>
+-        <Field label="Provider"><select value={provider} onChange={(event) => changeProvider(event.target.value)}><option value="openrouter">OpenRouter</option><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="custom">OpenAI-compatible</option></select></Field>
++        <Field label="Provider"><select value={provider} onChange={(event) => changeProvider(event.target.value)}><option value="openrouter">OpenRouter</option><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="anthropic">Anthropic (Claude)</option><option value="gemini">Google Gemini</option><option value="custom">OpenAI-compatible</option></select></Field>
+         {provider === "custom" && <Field label="API base URL" hint="Use an OpenAI-compatible API root. HTTPS is required except for explicitly enabled loopback. Model IDs are fetched from GET /models."><input required type="url" value={form.baseUrl} maxLength={2048} placeholder="https://api.example.com/v1" onChange={(e) => setForm({ ...form, baseUrl: e.target.value, apiKey: keyForEndpoint(e.target.value) })} /></Field>}
+         <Field label="API key" hint="Saved in this browser with your workspace. Remove the model to delete it."><div className={s.keyInput}><input autoFocus={!existing} aria-label="API key" type={showKey ? "text" : "password"} value={form.apiKey ?? ""} maxLength={4096} autoComplete="off" spellCheck={false} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} /><button type="button" onClick={() => setShowKey(!showKey)}>{showKey ? "Hide" : "Show"}</button></div></Field>
+         <button type="button" className={s.discoverButton} aria-busy={discovering} disabled={discovering || !form.baseUrl.trim()} onClick={() => void loadModels()}>{discovering ? "Connecting..." : "Connect and load models"}</button>
+@@ -147,7 +164,7 @@ export function ModelDialog({ existing, configuredModels, onSave, onClose, onDel
+         <div className={s.advancedModel}><details open={advancedOpen} onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}><summary>Advanced model settings</summary>
+           <div className={s.advancedModelFields}>
+             <Field label="Context window"><input type="number" min={LIMITS.minContextTokens} max={LIMITS.contextTokens} step={1} value={form.contextWindow} onChange={(e) => setForm({ ...form, contextWindow: Number(e.target.value) })} /></Field>
+-            <Field label="Output token parameter"><select value={form.outputTokenField ?? "max_tokens"} onChange={(e) => setForm({ ...form, outputTokenField: e.target.value as StudioModel["outputTokenField"] })}><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></Field>
++            {openAiWire && <Field label="Output token parameter"><select value={form.outputTokenField ?? "max_tokens"} onChange={(e) => setForm({ ...form, outputTokenField: e.target.value as StudioModel["outputTokenField"] })}><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></Field>}
+             <Field label="Input cost (USD per 1M tokens)" hint="Used by existing saved Delegated blocks to rank models by token cost. Leave blank when unknown."><input type="number" min={0} max={1_000_000} step="any" value={inputCost} placeholder="0.15" onChange={(e) => setInputCost(e.target.value)} /></Field>
+             <Field label="Output cost (USD per 1M tokens)"><input type="number" min={0} max={1_000_000} step="any" value={outputCost} placeholder="0.60" onChange={(e) => setOutputCost(e.target.value)} /></Field>
+           </div>
+diff --git a/web/components/pipeline/pipeline-file.ts b/web/components/pipeline/pipeline-file.ts
+index 0d4f62d..e8b786f 100644
+--- a/web/components/pipeline/pipeline-file.ts
++++ b/web/components/pipeline/pipeline-file.ts
+@@ -39,9 +39,10 @@ function nodeModelIds(node: PipelineNode): string[] {
+     .filter((id): id is string => typeof id === "string" && id.length > 0);
+ }
+ 
+-function publicModel({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion }: StudioModel): PublicModel {
++function publicModel({ id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion }: StudioModel): PublicModel {
+   return {
+     id, name, model, baseUrl, contextWindow,
++    ...(api && api !== "openai" ? { api } : {}),
+     ...(outputTokenField ? { outputTokenField } : {}),
+     ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
+     ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
+@@ -200,7 +201,7 @@ export function importPipelineFile(
+   const modelMap = new Map<string, string>();
+   const addedModels: string[] = [];
+   for (const fileModel of fileModels) {
+-    const matches = models.filter((model) => model.baseUrl === fileModel.baseUrl && model.model === fileModel.model);
++    const matches = models.filter((model) => model.baseUrl === fileModel.baseUrl && model.model === fileModel.model && (model.api ?? "openai") === (fileModel.api ?? "openai"));
+     const match = matches.find((model) => model.id === fileModel.id) ?? matches[0];
+     if (match) { modelMap.set(fileModel.id, match.id); continue; }
+     const id = uniqueId((candidate) => models.some((model) => model.id === candidate), fileModel.id);
+diff --git a/web/components/pipeline/studio-state.ts b/web/components/pipeline/studio-state.ts
+index 3fe98cb..f3f194a 100644
+--- a/web/components/pipeline/studio-state.ts
++++ b/web/components/pipeline/studio-state.ts
+@@ -135,8 +135,9 @@ export function serializeState(state: StudioState, includeModelKeys = true): str
+     version: 3,
+     // Model API keys are stored locally by user request so runs survive a reload.
+     // Custom block credentials stay memory-only.
+-    models: state.models.map(({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion, apiKey }) => ({
++    models: state.models.map(({ id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion, apiKey }) => ({
+       id, name, model, baseUrl, contextWindow,
++      ...(api && api !== "openai" ? { api } : {}),
+       ...(outputTokenField ? { outputTokenField } : {}),
+       ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
+       ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
+@@ -181,9 +182,10 @@ export function restoreState(raw: string): StudioState {
+   // Model API keys may be stored locally by user choice; custom block credentials are still never restored.
+   const models = parsed.models.map((rawModel) => {
+     if (!rawModel || typeof rawModel !== "object") throw new Error("Invalid saved models.");
+-    const { id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion } = rawModel;
++    const { id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion } = rawModel;
+     return {
+       id, name, model, baseUrl, contextWindow,
++      ...(api === "anthropic" || api === "gemini" ? { api } : {}),
+       ...(outputTokenField ? { outputTokenField } : {}),
+       ...(typeof inputCostPerMillion === "number" ? { inputCostPerMillion } : {}),
+       ...(typeof outputCostPerMillion === "number" ? { outputCostPerMillion } : {}),
+diff --git a/web/lib/pipeline/http.ts b/web/lib/pipeline/http.ts
+index 1d8d6ca..887635f 100644
+--- a/web/lib/pipeline/http.ts
++++ b/web/lib/pipeline/http.ts
+@@ -1,7 +1,7 @@
+ import { promises as fs } from "node:fs";
+ import path from "node:path";
+ import type { Complete, CustomHttp, ModelChoice, ModelConnection } from "./types";
+-import { completeOpenAI, createComplete, discoverOpenAIModels, executeCustomHttp } from "./provider";
++import { completeOpenAI, createComplete, discoverModels, executeCustomHttp } from "./provider";
+ import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
+ import { createWorkspaceTools } from "./tools";
+ import { runPipeline } from "./runner";
+@@ -133,7 +133,7 @@ async function readBody(request: Request): Promise<unknown> {
+ export async function handlePipelineRequest(
+   request: Request,
+   complete: Complete = completeOpenAI,
+-  discover: (connection: ModelConnection, signal: AbortSignal) => Promise<ModelChoice[]> = discoverOpenAIModels,
++  discover: (connection: ModelConnection, signal: AbortSignal) => Promise<ModelChoice[]> = discoverModels,
+   customHttp: CustomHttp = executeCustomHttp,
+   runs: () => RunManager = runManager,
+ ): Promise<Response> {
+diff --git a/web/lib/pipeline/index.ts b/web/lib/pipeline/index.ts
+index 5291250..5b8abca 100644
+--- a/web/lib/pipeline/index.ts
++++ b/web/lib/pipeline/index.ts
+@@ -1,6 +1,6 @@
+ // Browser-safe entry point. Server networking is imported directly from ./provider.
+ export type {
+-  StudioModel, ModelConnection, ModelChoice, Message, PipelineNode, PipelineEdge, PipelineGraph, PipelineEvent,
++  StudioModel, ModelApi, ModelConnection, ModelChoice, Message, PipelineNode, PipelineEdge, PipelineGraph, PipelineEvent,
+   TokenUsage, CompletionResult, Complete, PipelineRequest, CustomAction, CustomBlockDefinition, CustomHttpRequest, CustomHttp,
+   DelegationAuto, ReasoningEffort, ToolCall, ToolSpec, AgentTools,
+ } from "./types";
+diff --git a/web/lib/pipeline/provider-native.ts b/web/lib/pipeline/provider-native.ts
+new file mode 100644
+index 0000000..203915d
+--- /dev/null
++++ b/web/lib/pipeline/provider-native.ts
+@@ -0,0 +1,270 @@
++// Pure request shaping and response parsing for the native Anthropic Messages and Google Gemini
++// adapters. Transport, DNS pinning, timeouts and size caps live in provider.ts and are shared.
++import { createHash } from "node:crypto";
++import type { Message, ModelChoice, ToolCall, ToolSpec } from "./types";
++import { LIMITS, PipelineError } from "./limits";
++
++export const ANTHROPIC_VERSION = "2023-06-01";
++
++type Usage = { input: unknown; output: unknown };
++export type NativeResult = { text: string; toolCalls?: ToolCall[]; usage?: Usage };
++
++function trimPath(pathname: string): string {
++  return pathname.replace(/\/+$/, "");
++}
++
++function parseArguments(raw: string): object {
++  try {
++    const parsed: unknown = JSON.parse(raw);
++    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
++  } catch { /* Malformed arguments from an earlier turn are sent as an empty object. */ }
++  return {};
++}
++
++function finite(value: unknown): number | undefined {
++  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
++}
++
++function safeLabel(value: unknown): string | undefined {
++  return typeof value === "string" && value.trim() && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : undefined;
++}
++
++// ---------------------------------------------------------------- Anthropic
++
++/** `{base}/v1/messages`; a base already ending in /v1 or /v1/messages is accepted as-is. */
++export function anthropicPath(pathname: string, route: "messages" | "models"): string {
++  const base = trimPath(pathname).replace(/\/(?:messages|models)$/, "").replace(/\/v1$/, "");
++  return `${base}/v1/${route}`;
++}
++
++export function anthropicHeaders(apiKey?: string): Record<string, string> {
++  return { "anthropic-version": ANTHROPIC_VERSION, ...(apiKey ? { "x-api-key": apiKey } : {}) };
++}
++
++type AnthropicBlock =
++  | { type: "text"; text: string }
++  | { type: "tool_use"; id: string; name: string; input: object }
++  | { type: "tool_result"; tool_use_id: string; content: string };
++
++/**
++ * Reasoning effort is deliberately not mapped: extended thinking needs a token budget below
++ * max_tokens, constrains other sampling settings and is unsupported on some models, so sending it
++ * could turn a working call into a rejected one. Effort is therefore ignored for this API.
++ */
++export function anthropicPayload(model: string, messages: Message[], maxOutputTokens: number, tools?: ToolSpec[]): object {
++  const system = messages.filter((message) => message.role === "system").map((message) => message.content).filter(Boolean).join("\n\n");
++  const turns: Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> = [];
++  for (const message of messages) {
++    if (message.role === "system") continue;
++    const role = message.role === "assistant" ? "assistant" : "user";
++    const blocks: AnthropicBlock[] = [];
++    if (message.role === "tool") {
++      blocks.push({ type: "tool_result", tool_use_id: message.toolCallId ?? "", content: message.content });
++    } else {
++      // The Messages API rejects empty text blocks.
++      if (message.content) blocks.push({ type: "text", text: message.content });
++      if (message.role === "assistant") {
++        for (const call of message.toolCalls ?? []) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: parseArguments(call.arguments) });
++      }
++    }
++    if (!blocks.length) continue;
++    // Consecutive turns of one role (for example several tool results) are merged into one turn.
++    const previous = turns[turns.length - 1];
++    if (previous?.role === role) previous.content.push(...blocks);
++    else turns.push({ role, content: blocks });
++  }
++  return {
++    model, max_tokens: maxOutputTokens, messages: turns,
++    ...(system ? { system } : {}),
++    ...(tools ? { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters })), tool_choice: { type: "auto" } } : {}),
++  };
++}
++
++export function parseAnthropicResponse(raw: unknown, toolsOffered: boolean): NativeResult {
++  const body = (raw ?? {}) as { content?: unknown; stop_reason?: unknown; usage?: Record<string, unknown> | null };
++  if (body.stop_reason === "max_tokens") throw new PipelineError("response", "incomplete-completion");
++  if (body.stop_reason === "refusal") throw new PipelineError("response", "blocked-refusal");
++  if (!Array.isArray(body.content)) throw new PipelineError("response", "missing-text");
++  let text = "";
++  const toolCalls: ToolCall[] = [];
++  for (const block of body.content as Array<Record<string, unknown> | null>) {
++    if (!block || typeof block !== "object") continue;
++    if (block.type === "text" && typeof block.text === "string") text += block.text;
++    else if (block.type === "tool_use" && toolsOffered) {
++      const input = block.input !== null && typeof block.input === "object" ? block.input : {};
++      toolCalls.push({ id: block.id, name: block.name, arguments: JSON.stringify(input) } as ToolCall);
++    }
++  }
++  const usage = body.usage && typeof body.usage === "object" ? {
++    input: finite(body.usage.input_tokens) === undefined ? body.usage.input_tokens
++      : (finite(body.usage.input_tokens) ?? 0) + (finite(body.usage.cache_creation_input_tokens) ?? 0) + (finite(body.usage.cache_read_input_tokens) ?? 0),
++    output: body.usage.output_tokens,
++  } : undefined;
++  return { text, ...(toolCalls.length ? { toolCalls } : {}), ...(usage ? { usage } : {}) };
++}
++
++export function parseAnthropicModels(raw: unknown): ModelChoice[] {
++  const data = (raw as { data?: unknown } | null)?.data;
++  if (!Array.isArray(data) || data.length > LIMITS.modelChoices) throw new PipelineError("response");
++  const choices: ModelChoice[] = [];
++  const ids = new Set<string>();
++  for (const item of data as Array<Record<string, unknown> | null>) {
++    const id = safeLabel(item?.id);
++    if (!id || ids.has(id)) continue;
++    ids.add(id);
++    const choice: ModelChoice = { id, name: safeLabel(item?.display_name) ?? id };
++    const limit = item?.max_input_tokens;
++    if (Number.isSafeInteger(limit) && (limit as number) > 0 && (limit as number) <= LIMITS.contextTokens) choice.contextWindow = limit as number;
++    choices.push(choice);
++  }
++  return choices;
++}
++
++// ---------------------------------------------------------------- Gemini
++
++function geminiVersionRoot(pathname: string): string {
++  const base = trimPath(pathname).replace(/\/models(?:\/[^/]*)?$/, "");
++  return /\/v1(?:beta|alpha)?$/.test(base) ? base : `${base}/v1beta`;
++}
++
++/** `{base}/v1beta/models/{model}:generateContent`; the key travels in a header, never the URL. */
++export function geminiGeneratePath(pathname: string, model: string): string {
++  const id = model.replace(/^models\//, "");
++  return `${geminiVersionRoot(pathname)}/models/${encodeURIComponent(id)}:generateContent`;
++}
++
++export function geminiModelsPath(pathname: string): string {
++  return `${geminiVersionRoot(pathname)}/models?pageSize=1000`;
++}
++
++export function geminiHeaders(apiKey?: string): Record<string, string> {
++  return apiKey ? { "x-goog-api-key": apiKey } : {};
++}
++
++/** Gemini's function schemas are an OpenAPI subset; drop JSON Schema keywords it rejects. */
++function geminiSchema(value: unknown): unknown {
++  if (Array.isArray(value)) return value.map(geminiSchema);
++  if (!value || typeof value !== "object") return value;
++  const out: Record<string, unknown> = {};
++  for (const [key, child] of Object.entries(value)) {
++    if (key === "$schema" || key === "additionalProperties" || key === "$id") continue;
++    out[key] = geminiSchema(child);
++  }
++  return out;
++}
++
++type GeminiPart = Record<string, unknown>;
++
++/**
++ * Some Gemini models attach a thought signature to function calls and require it back on the next
++ * turn. Signatures are kept in adapter memory only, keyed by the synthesized call id.
++ */
++export class SignatureCache {
++  private readonly entries = new Map<string, string>();
++  constructor(private readonly max = 1024) {}
++  set(id: string, signature: string): void {
++    this.entries.delete(id);
++    this.entries.set(id, signature);
++    while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value as string);
++  }
++  get(id: string): string | undefined { return this.entries.get(id); }
++}
++
++/** Reasoning effort is not mapped for Gemini: thinking configuration differs per model and can be rejected. */
++export function geminiPayload(messages: Message[], maxOutputTokens: number, tools?: ToolSpec[], signatures?: SignatureCache): object {
++  const system = messages.filter((message) => message.role === "system").map((message) => message.content).filter(Boolean).join("\n\n");
++  const callNames = new Map<string, string>();
++  const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
++  for (const message of messages) {
++    if (message.role === "system") continue;
++    const role = message.role === "assistant" ? "model" : "user";
++    const parts: GeminiPart[] = [];
++    if (message.role === "tool") {
++      const name = callNames.get(message.toolCallId ?? "");
++      // A tool result must name its function; an unmatched result is a malformed conversation.
++      if (!name) throw new PipelineError("request");
++      parts.push({ functionResponse: { name, response: { content: message.content } } });
++    } else {
++      if (message.content) parts.push({ text: message.content });
++      if (message.role === "assistant") {
++        for (const call of message.toolCalls ?? []) {
++          callNames.set(call.id, call.name);
++          const signature = signatures?.get(call.id);
++          parts.push({ functionCall: { name: call.name, args: parseArguments(call.arguments) }, ...(signature ? { thoughtSignature: signature } : {}) });
++        }
++      }
++    }
++    if (!parts.length) continue;
++    const previous = contents[contents.length - 1];
++    if (previous?.role === role) previous.parts.push(...parts);
++    else contents.push({ role, parts });
++  }
++  return {
++    contents,
++    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
++    generationConfig: { maxOutputTokens },
++    ...(tools ? {
++      tools: [{ functionDeclarations: tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: geminiSchema(tool.parameters) })) }],
++      toolConfig: { functionCallingConfig: { mode: "AUTO" } },
++    } : {}),
++  };
++}
++
++const GEMINI_BLOCKED = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "LANGUAGE"]);
++
++/** Deterministic id from the reply content, so a replayed reply yields the same ids. */
++function geminiCallId(seed: string, index: number): string {
++  return `call_${createHash("sha256").update(`${index}\u0000${seed}`).digest("hex").slice(0, 24)}`;
++}
++
++export function parseGeminiResponse(raw: unknown, toolsOffered: boolean, signatures?: SignatureCache): NativeResult {
++  const body = (raw ?? {}) as { candidates?: unknown; promptFeedback?: { blockReason?: unknown } | null; usageMetadata?: Record<string, unknown> | null };
++  const candidate = Array.isArray(body.candidates) ? body.candidates[0] as { content?: { parts?: unknown } | null; finishReason?: unknown } | undefined : undefined;
++  if (!candidate) throw new PipelineError("response", body.promptFeedback?.blockReason ? "blocked-prompt" : "missing-text");
++  const finish = candidate.finishReason;
++  if (finish === "MAX_TOKENS") throw new PipelineError("response", "incomplete-completion");
++  if (typeof finish === "string" && GEMINI_BLOCKED.has(finish)) throw new PipelineError("response", "blocked-safety");
++  const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts as Array<Record<string, unknown> | null> : [];
++  let text = "";
++  const toolCalls: ToolCall[] = [];
++  parts.forEach((part, index) => {
++    if (!part || typeof part !== "object" || part.thought === true) return;
++    if (typeof part.text === "string") text += part.text;
++    const call = part.functionCall as { id?: unknown; name?: unknown; args?: unknown } | undefined;
++    if (call && typeof call === "object" && toolsOffered) {
++      const args = call.args !== null && typeof call.args === "object" ? call.args : {};
++      const argumentText = JSON.stringify(args);
++      const id = typeof call.id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(call.id)
++        ? call.id : geminiCallId(`${String(call.name)}\u0000${argumentText}\u0000${JSON.stringify(parts.length)}`, index);
++      if (typeof part.thoughtSignature === "string" && part.thoughtSignature.length <= 65_536) signatures?.set(id, part.thoughtSignature);
++      toolCalls.push({ id, name: call.name, arguments: argumentText } as ToolCall);
++    }
++  });
++  const meta = body.usageMetadata;
++  const usage = meta && typeof meta === "object" ? {
++    input: meta.promptTokenCount,
++    output: finite(meta.candidatesTokenCount) === undefined && finite(meta.thoughtsTokenCount) === undefined
++      ? meta.candidatesTokenCount : (finite(meta.candidatesTokenCount) ?? 0) + (finite(meta.thoughtsTokenCount) ?? 0),
++  } : undefined;
++  return { text, ...(toolCalls.length ? { toolCalls } : {}), ...(usage ? { usage } : {}) };
++}
++
++export function parseGeminiModels(raw: unknown): ModelChoice[] {
++  const models = (raw as { models?: unknown } | null)?.models;
++  if (models === undefined && raw && typeof raw === "object") return [];
++  if (!Array.isArray(models) || models.length > LIMITS.modelChoices) throw new PipelineError("response");
++  const choices: ModelChoice[] = [];
++  const ids = new Set<string>();
++  for (const item of models as Array<Record<string, unknown> | null>) {
++    const methods = item?.supportedGenerationMethods;
++    if (!Array.isArray(methods) || !methods.includes("generateContent")) continue;
++    const id = safeLabel(typeof item?.name === "string" ? item.name.replace(/^models\//, "") : undefined);
++    if (!id || ids.has(id)) continue;
++    ids.add(id);
++    const choice: ModelChoice = { id, name: safeLabel(item?.displayName) ?? id };
++    const limit = item?.inputTokenLimit;
++    if (Number.isSafeInteger(limit) && (limit as number) > 0 && (limit as number) <= LIMITS.contextTokens) choice.contextWindow = limit as number;
++    choices.push(choice);
++  }
++  return choices;
++}
+diff --git a/web/lib/pipeline/provider.ts b/web/lib/pipeline/provider.ts
+index 0ae02a2..6420363 100644
+--- a/web/lib/pipeline/provider.ts
++++ b/web/lib/pipeline/provider.ts
+@@ -6,6 +6,11 @@ import type { Complete, CompletionResult, CustomHttp, CustomHttpRequest, Message
+ import { isLoopbackAddress, isPublicAddress, parseCustomEndpoint, parseEndpoint } from "./endpoint";
+ import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
+ import { renderTemplate } from "./runner";
++import {
++  anthropicHeaders, anthropicPath, anthropicPayload, geminiGeneratePath, geminiHeaders, geminiModelsPath, geminiPayload,
++  parseAnthropicModels, parseAnthropicResponse, parseGeminiModels, parseGeminiResponse, SignatureCache,
++} from "./provider-native";
++import type { NativeResult } from "./provider-native";
+ import { assertContext, isReasoningEffort, isReservedHeaderName, validateCompletion, validateCustomBlocks, validateModelConnection, validateModels, validateToolSpecs } from "./validation";
+ 
+ type Address = { address: string; family: number };
+@@ -96,12 +101,119 @@ function parseWireToolCalls(raw: unknown): ToolCall[] | undefined {
+   });
+ }
+ 
++/**
++ * Shared JSON transport for the native adapters: DNS-pinned connection, no redirects, timeout,
++ * cancellation, response size cap, identity encoding, and sanitized errors (bodies are only
++ * classified into fixed slugs, never echoed). Credentials go in headers only.
++ */
++async function requestJson(params: {
++  url: URL; path: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string;
++  signal: AbortSignal; resolve?: Resolver; timeoutMs?: number;
++}): Promise<unknown> {
++  const { url, path, method, payload, signal } = params;
++  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
++  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, params.timeoutMs ?? LIMITS.providerTimeoutMs));
++  const controller = new AbortController();
++  let timedOut = false;
++  const onAbort = () => controller.abort();
++  signal.addEventListener("abort", onAbort, { once: true });
++  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
++  let rejectAbort: (() => void) | undefined;
++  try {
++    const aborted = new Promise<never>((_, reject) => {
++      rejectAbort = () => reject(new PipelineError(timedOut ? "timeout" : "cancelled"));
++      controller.signal.addEventListener("abort", rejectAbort, { once: true });
++    });
++    const operation = async (): Promise<unknown> => {
++      const pinned = await resolveEndpoint(url, params.resolve);
++      checkAbort(controller.signal);
++      return new Promise<unknown>((resolve, reject) => {
++        const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
++        const headers: Record<string, string> = {
++          ...params.headers,
++          Host: url.host, Accept: "application/json", "Accept-Encoding": "identity",
++          ...(payload !== undefined ? { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(payload)) } : {}),
++        };
++        const request = transport({
++          hostname: pinned.address, family: pinned.family,
++          port: url.port || (url.protocol === "https:" ? 443 : 80),
++          path, method, headers, agent: false,
++          ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
++          signal: controller.signal, maxHeaderSize: 16_384,
++        }, (response) => {
++          // Native HTTP never follows redirects.
++          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
++            const status = response.statusCode ?? 0;
++            const parts: Buffer[] = [];
++            let read = 0;
++            response.on("data", (chunk: Buffer) => { read += chunk.length; if (read <= 4096) parts.push(chunk); });
++            response.on("aborted", () => reject(new PipelineError("provider", `HTTP ${status}`)));
++            response.on("error", () => reject(new PipelineError("provider", `HTTP ${status}`)));
++            response.on("end", () => reject(new PipelineError("provider", providerStatusDetail(status, Buffer.concat(parts).toString("utf8")))));
++            return;
++          }
++          const declaredSize = Number(response.headers["content-length"]);
++          if (declaredSize > LIMITS.providerBytes) { reject(new PipelineError("response", "oversized-response")); response.destroy(); return; }
++          if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity") {
++            reject(new PipelineError("response", "unsupported-encoding")); response.destroy(); return;
++          }
++          const chunks: Buffer[] = [];
++          let size = 0;
++          response.on("data", (chunk: Buffer) => {
++            size += chunk.length;
++            if (size > LIMITS.providerBytes) { reject(new PipelineError("response", "oversized-response")); response.destroy(); }
++            else chunks.push(chunk);
++          });
++          response.on("error", () => reject(new PipelineError("provider")));
++          response.on("aborted", () => reject(new PipelineError("provider")));
++          response.on("end", () => {
++            try { checkAbort(controller.signal); resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
++            catch (error) { reject(error instanceof PipelineError ? error : new PipelineError("response", "invalid-json")); }
++          });
++        });
++        request.on("error", () => reject(new PipelineError("provider")));
++        request.end(payload);
++      });
++    };
++    const result = await Promise.race([operation(), aborted]);
++    checkAbort(signal);
++    return result;
++  } catch (error) {
++    if (signal.aborted) throw new PipelineError("cancelled");
++    if (timedOut) throw new PipelineError("timeout");
++    throw safeError(error);
++  } finally {
++    clearTimeout(timer);
++    signal.removeEventListener("abort", onAbort);
++    if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
++  }
++}
++
++/** Parses a native reply and applies the same text, size and usage checks as the OpenAI adapter. */
++function parseNative(parse: () => NativeResult): CompletionResult {
++  try {
++    const result = parse();
++    if (!result.text.trim() && !result.toolCalls?.length) throw new PipelineError("response", "missing-text");
++    if (result.text.length > LIMITS.textChars) throw new PipelineError("response", "oversized-text");
++    const base = { text: result.text, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
++    let completion = validateCompletion(base);
++    if (result.usage) {
++      try { completion = validateCompletion({ ...base, usage: result.usage }); }
++      catch { /* Usage is optional; bad metadata must not discard a valid completion. */ }
++    }
++    return completion;
++  } catch (error) {
++    throw error instanceof PipelineError && error.code === "response" && error.detail ? error : new PipelineError("response", "invalid-completion");
++  }
++}
++
+ export function createComplete(options: {
+   resolve?: Resolver;
+   timeoutMs?: number;
+   allowLoopback?: boolean;
+ } = {}): Complete {
+   const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
++  const signatures = new SignatureCache();
+   return async (model, messages, maxOutputTokens, signal, effort, tools) => {
+     checkAbort(signal);
+     if (effort !== undefined && !isReasoningEffort(effort)) throw new PipelineError("request");
+@@ -115,6 +227,23 @@ export function createComplete(options: {
+     if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) {
+       throw new PipelineError("loopback");
+     }
++    if (model.api === "anthropic" || model.api === "gemini") {
++      const nativeTools = tools && tools.length ? tools : undefined;
++      if (model.api === "anthropic") {
++        const body = await requestJson({
++          url, path: anthropicPath(url.pathname, "messages"), method: "POST", headers: anthropicHeaders(model.apiKey),
++          payload: JSON.stringify(anthropicPayload(model.model, messages, maxOutputTokens, nativeTools)),
++          signal, resolve: options.resolve, timeoutMs,
++        });
++        return parseNative(() => parseAnthropicResponse(body, !!nativeTools));
++      }
++      const payload = JSON.stringify(geminiPayload(messages, maxOutputTokens, nativeTools, signatures));
++      const body = await requestJson({
++        url, path: geminiGeneratePath(url.pathname, model.model), method: "POST", headers: geminiHeaders(model.apiKey),
++        payload, signal, resolve: options.resolve, timeoutMs,
++      });
++      return parseNative(() => parseGeminiResponse(body, !!nativeTools, signatures));
++    }
+     const path = url.pathname.replace(/\/+$/, "");
+     const endpointPath = path.endsWith("/chat/completions") ? path : `${path}/chat/completions`;
+     const payload = JSON.stringify({
+@@ -352,6 +481,29 @@ export async function discoverOpenAIModels(
+   }
+ }
+ 
++/** Discover model IDs with the route native to the connection's API (OpenAI-compatible when absent). */
++export async function discoverModels(
++  connection: ModelConnection,
++  signal: AbortSignal,
++  options: { resolve?: Resolver; timeoutMs?: number; allowLoopback?: boolean } = {},
++): Promise<ModelChoice[]> {
++  if (connection.api !== "anthropic" && connection.api !== "gemini") return discoverOpenAIModels(connection, signal, options);
++  checkAbort(signal);
++  validateModelConnection(connection);
++  const url = parseEndpoint(connection.baseUrl);
++  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
++  const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
++  if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
++  const anthropic = connection.api === "anthropic";
++  const body = await requestJson({
++    url, method: "GET", signal, resolve: options.resolve, timeoutMs: options.timeoutMs,
++    path: anthropic ? `${anthropicPath(url.pathname, "models")}?limit=1000` : geminiModelsPath(url.pathname),
++    headers: anthropic ? anthropicHeaders(connection.apiKey) : geminiHeaders(connection.apiKey),
++  });
++  try { return anthropic ? parseAnthropicModels(body) : parseGeminiModels(body); }
++  catch { throw new PipelineError("response"); }
++}
++
+ export const completeOpenAI: Complete = createComplete();
+ 
+ function customResponseText(body: unknown, responsePath?: string): string {
+diff --git a/web/lib/pipeline/types.ts b/web/lib/pipeline/types.ts
+index 058bda2..69b1b30 100644
+--- a/web/lib/pipeline/types.ts
++++ b/web/lib/pipeline/types.ts
+@@ -1,5 +1,8 @@
+ import type { CheckOperator } from "./check";
+ 
++/** Wire format a model endpoint speaks. Absent means "openai" (OpenAI-compatible chat completions). */
++export type ModelApi = "openai" | "anthropic" | "gemini";
++
+ export interface StudioModel {
+   id: string;
+   name: string;
+@@ -7,6 +10,7 @@ export interface StudioModel {
+   baseUrl: string;
+   contextWindow: number;
+   apiKey?: string;
++  api?: ModelApi;
+   outputTokenField?: "max_tokens" | "max_completion_tokens";
+   inputCostPerMillion?: number;
+   outputCostPerMillion?: number;
+@@ -18,6 +22,7 @@ export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
+ export interface ModelConnection {
+   baseUrl: string;
+   apiKey?: string;
++  api?: ModelApi;
+ }
+ 
+ export interface ModelChoice {
+diff --git a/web/lib/pipeline/validation.ts b/web/lib/pipeline/validation.ts
+index 221b6df..433ce35 100644
+--- a/web/lib/pipeline/validation.ts
++++ b/web/lib/pipeline/validation.ts
+@@ -1,6 +1,6 @@
+ import { validateRunBudget } from "./budget";
+ import type {
+-  CompletionResult, CustomBlockDefinition, CustomAction, Message, ModelConnection, PipelineGraph, PipelineRequest, ReasoningEffort, StudioModel, ToolCall, ToolSpec,
++  CompletionResult, CustomBlockDefinition, CustomAction, Message, ModelApi, ModelConnection, PipelineGraph, PipelineRequest, ReasoningEffort, StudioModel, ToolCall, ToolSpec,
+ } from "./types";
+ import { LIMITS, PipelineError } from "./limits";
+ import { isDelegationAuto } from "./delegation";
+@@ -63,15 +63,21 @@ export function isVariableName(value: unknown): value is string {
+     && !["input", "value", "__proto__", "prototype", "constructor"].includes(value);
+ }
+ 
++/** Accepts an absent api (OpenAI-compatible) or one of the native adapters. */
++export function isModelApi(value: unknown): value is ModelApi | undefined {
++  return value === undefined || value === "openai" || value === "anthropic" || value === "gemini";
++}
++
+ export function validateModels(value: unknown): asserts value is StudioModel[] {
+   if (!Array.isArray(value) || value.length > LIMITS.models) throw new PipelineError("models");
+   const ids = new Set<string>();
+   for (const model of value) {
+-    if (!record(model) || !keys(model, ["id", "name", "model", "baseUrl", "contextWindow", "apiKey", "outputTokenField", "inputCostPerMillion", "outputCostPerMillion"])
++    if (!record(model) || !keys(model, ["id", "name", "model", "baseUrl", "contextWindow", "apiKey", "api", "outputTokenField", "inputCostPerMillion", "outputCostPerMillion"])
+       || !text(model.id, 128, 1) || ids.has(model.id)
+       || !text(model.name, 128, 1) || !text(model.model, 256, 1) || !model.model.trim()
+       || !text(model.baseUrl, 2048, 1)
+       || !integer(model.contextWindow, LIMITS.minContextTokens, LIMITS.contextTokens)
++      || !isModelApi(model.api)
+       || !(model.outputTokenField === undefined || model.outputTokenField === "max_tokens" || model.outputTokenField === "max_completion_tokens")
+       || !(model.inputCostPerMillion === undefined || finiteNonNegative(model.inputCostPerMillion) && model.inputCostPerMillion <= 1_000_000)
+       || !(model.outputCostPerMillion === undefined || finiteNonNegative(model.outputCostPerMillion) && model.outputCostPerMillion <= 1_000_000)
+@@ -84,7 +90,8 @@ export function validateModels(value: unknown): asserts value is StudioModel[] {
+ }
+ 
+ export function validateModelConnection(value: unknown): asserts value is ModelConnection {
+-  if (!record(value) || !keys(value, ["baseUrl", "apiKey"])
++  if (!record(value) || !keys(value, ["baseUrl", "apiKey", "api"])
++    || !isModelApi(value.api)
+     || !text(value.baseUrl, 2048, 1)
+     || !(value.apiKey === undefined || (text(value.apiKey, 4096) && /^[\x21-\x7e]*$/.test(value.apiKey)))) {
+     throw new PipelineError("models");

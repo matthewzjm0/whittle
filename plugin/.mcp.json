@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "whittle": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/whittle.cjs", "mcp"]
+    }
+  }
+}

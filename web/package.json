@@ -12,7 +12,8 @@
     "pipeline:test": "tsc -p tsconfig.pipeline-test.json && node .pipeline-selftest/scripts/pipeline-selftest.js",
     "test:browser": "playwright test",
     "cli:build": "tsc -p tsconfig.cli.json",
-    "whittle": "node .whittle-cli/cli/whittle.js"
+    "whittle": "node .whittle-cli/cli/whittle.js",
+    "plugin:build": "npx --yes esbuild@0.24.0 cli/whittle.ts --bundle --minify --platform=node --target=node20 --format=cjs --outfile=../plugin/dist/whittle.cjs --legal-comments=eof --log-level=warning"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { UsageError } from "../cli/args";
@@ -35,6 +35,25 @@ async function rejects(promise: Promise<unknown>, pattern: RegExp) {
 }
 
 export function registerMcpTests(test: Test) {
+  test("MCP save_pipeline stores validated JSON from shared text and get_pipeline shares it back", async () => {
+    const { dir } = folder();
+    const mcp = handlers(dir);
+    const shared = await mcp.getPipeline({ name: "chain" });
+    assert.equal(shared.format, "markdown");
+    assert.match(shared.content, /```whittle-pipeline/);
+    const saved = await mcp.savePipeline({ content: `Here you go:\n\n${shared.content}`, file_name: "copy-of-chain" });
+    assert.equal(saved.file, "copy-of-chain.whittle.json");
+    const stored = readFileSync(path.join(dir, "copy-of-chain.whittle.json"), "utf8");
+    assert.equal(JSON.parse(stored).format, "whittle.pipeline");
+    assert.ok(!stored.includes("apiKey"));
+    await rejects(mcp.savePipeline({ content: shared.content, file_name: "copy-of-chain" }), /already exists/);
+    assert.equal((await mcp.savePipeline({ content: shared.content, file_name: "copy-of-chain", overwrite: true })).saved, true);
+    await rejects(mcp.savePipeline({ content: shared.content, file_name: "../escape" }), /not a regular file/);
+    await rejects(mcp.savePipeline({ content: "not a pipeline" }), /not valid JSON|invalid/);
+    const json = await mcp.getPipeline({ name: "copy-of-chain", format: "json" });
+    assert.equal(JSON.parse(json.content).format, "whittle.pipeline");
+  });
+
   test("mcp config applies safe defaults and validates overrides", () => {
     assert.deepEqual(mcpConfigFromEnv({}), { defaultMaxModelCalls: 50, defaultMaxDurationMs: 1_800_000, maxWaitMs: 120_000, agentTools: false });
     assert.deepEqual(

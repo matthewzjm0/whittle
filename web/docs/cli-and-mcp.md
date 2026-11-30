@@ -161,6 +161,17 @@ claude mcp add whittle --env WHITTLE_PIPELINES_DIR=/absolute/path/to/pipelines \
 
 Do not commit a config file that contains a real key.
 
+## Claude Code plugin
+
+The repository is also a Claude Code plugin marketplace. The plugin bundles the MCP server (no `npm install` needed, Node.js 20+) and a skill that tells Claude how to use it safely:
+
+```
+/plugin marketplace add matthewzjm0/whittle
+/plugin install whittle@whittle
+```
+
+Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
+
 ## Safety notes
 
 - **Money.** Runs call paid models with your keys. The CLI applies only the caps you pass. The MCP server always applies default call and time caps because the caller is an automated agent.

@@ -29,3 +29,12 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks and pull request ex
 ## License
 
 [Apache-2.0](./LICENSE). See [`NOTICE`](./NOTICE). Releases up to and including v0.2.0 were published under MIT.
+
+## Claude Code plugin
+
+```
+/plugin marketplace add matthewzjm0/whittle
+/plugin install whittle@whittle
+```
+
+Lets Claude list, validate, run, save and share your pipelines through a bundled local MCP server. See [`web/docs/cli-and-mcp.md`](web/docs/cli-and-mcp.md).

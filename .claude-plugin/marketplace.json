@@ -1,0 +1,14 @@
+{
+  "name": "whittle",
+  "owner": {
+    "name": "Whittle contributors"
+  },
+  "description": "Whittle: local-first, model-neutral LLM pipelines for Claude Code.",
+  "plugins": [
+    {
+      "name": "whittle",
+      "source": "./plugin",
+      "description": "Run, save and share Whittle LLM pipelines from Claude Code through a local MCP server."
+    }
+  ]
+}

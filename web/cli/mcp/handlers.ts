@@ -13,6 +13,7 @@ import { durationBudget, UsageError } from "../args";
 import { defaultOutputTokens, parsePipelineText, SetupError, validatePipeline } from "../engine";
 import type { ParsedPipelineFile, ValidationReport } from "../engine";
 import { applyKeys, type Env } from "../keys";
+import { createPipelineFile, createPipelineMarkdown, pipelineFileName } from "../../components/pipeline/pipeline-file";
 
 export const PIPELINE_SUFFIX = ".whittle.json";
 const MAX_LISTED = 200;
@@ -336,6 +337,40 @@ export function createMcpHandlers(context: McpContext) {
     return { ...snapshot(id), stop_requested: stopping };
   }
 
+  /**
+   * Saves a pipeline into the folder. `content` is a .whittle.json file or shared Markdown text (as made by
+   * "Copy as text"); it is validated, keys are dropped, and it is stored as canonical JSON.
+   */
+  async function savePipeline(argsValue: unknown) {
+    const args = (argsValue && typeof argsValue === "object" ? argsValue : {}) as Record<string, unknown>;
+    if (typeof args.content !== "string" || !args.content.trim() || args.content.length > MAX_FILE_BYTES) throw new McpToolError("content must be the pipeline JSON or shared pipeline text.");
+    let parsed: ParsedPipelineFile;
+    try { parsed = parsePipelineText(args.content); }
+    catch (error) { throw new McpToolError(error instanceof SetupError ? error.message : "The pipeline is invalid."); }
+    let text: string;
+    try { text = createPipelineFile({ name: parsed.name, input: parsed.input, graph: parsed.graph }, parsed.models, parsed.customBlocks); }
+    catch (error) { throw new McpToolError(error instanceof Error ? error.message : "The pipeline could not be saved."); }
+    const requested = typeof args.file_name === "string" && args.file_name.trim() ? args.file_name.trim().replace(/\.whittle\.json$/i, "") : parsed.name;
+    const fileName = pipelineFileName(requested);
+    if (!safeFileName(fileName)) throw new McpToolError("file_name must be a plain file name.");
+    const rootReal = await root();
+    const target = path.join(rootReal, fileName);
+    const existing = await fs.lstat(target).catch(() => undefined);
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new McpToolError(`"${fileName}" exists and is not a regular file.`);
+    if (existing && args.overwrite !== true) throw new McpToolError(`"${fileName}" already exists. Pass overwrite: true to replace it, or choose another file_name.`);
+    await fs.writeFile(target, `${text}\n`, { encoding: "utf8", flag: existing ? "w" : "wx" })
+      .catch(() => { throw new McpToolError("The pipeline file could not be written."); });
+    return { saved: true, file: fileName, name: parsed.name, blocks: parsed.graph.nodes.length, models: parsed.models.map((model) => model.name) };
+  }
+
+  /** Returns a pipeline as shareable Markdown (readable steps plus the importable data block) or as JSON. */
+  async function getPipeline(argsValue: unknown) {
+    const args = (argsValue && typeof argsValue === "object" ? argsValue : {}) as Record<string, unknown>;
+    const loaded = await load(args.name);
+    const text = createPipelineFile({ name: loaded.pipeline.name, input: loaded.pipeline.input, graph: loaded.pipeline.graph }, loaded.pipeline.models, loaded.pipeline.customBlocks);
+    return { file: loaded.file, format: args.format === "json" ? "json" : "markdown", content: args.format === "json" ? text : createPipelineMarkdown(text) };
+  }
+
   /** Stops every running run and waits for them to settle (server shutdown). */
   async function shutdown() {
     const running = manager.list().filter((item) => item.status === "running").map((item) => item.id);
@@ -343,7 +378,7 @@ export function createMcpHandlers(context: McpContext) {
     await Promise.all(running.map((id) => manager.settled(id)));
   }
 
-  return { listPipelines, validatePipeline: validate, runPipeline: run, getRun, stopRun, shutdown };
+  return { listPipelines, validatePipeline: validate, runPipeline: run, getRun, stopRun, savePipeline, getPipeline, shutdown };
 }
 
 export type McpHandlers = ReturnType<typeof createMcpHandlers>;
