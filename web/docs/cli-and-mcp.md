@@ -1,0 +1,166 @@
+# Headless CLI and MCP server
+
+Pipelines exported from the builder as `.whittle.json` files (pipeline menu, **Export**) can run without the browser:
+
+- **`whittle run`** runs one pipeline from a terminal, a script or a scheduled job.
+- **`whittle mcp`** starts a local MCP server on stdio. An MCP client (for example Claude Code or Claude Desktop) can then list, validate, run and stop the pipelines in one folder.
+
+Both use the same runner, validation, provider network protections and per-run budgets as the web app. Neither reads API keys from the pipeline file. Exported files never contain keys anyway. Keys come from environment variables only.
+
+## Build
+
+From the `web/` folder:
+
+```bash
+npm ci
+npm run cli:build                     # compiles to .whittle-cli/
+node .whittle-cli/cli/whittle.js --help
+```
+
+`npm run whittle -- <args>` also works, but npm prints its own banner to stdout. Use `npm run -s whittle -- <args>` or call `node .whittle-cli/cli/whittle.js` directly when you pipe the output.
+
+## `whittle run`
+
+```bash
+whittle run <file.whittle.json> [options]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--input TEXT` | Pipeline input. |
+| `--input-file PATH` | Read the input from a file. `-` reads stdin. |
+| *(neither)* | Piped stdin if there is any, otherwise the input saved in the file. |
+| `--max-cost USD` | Stop once the run has cost this much. Needs models that report cost or have per-token prices. If a model reports neither, the run stops. |
+| `--max-calls N` | Stop before making more than N model calls (1 to 256). |
+| `--max-time DURATION` | Stop after this long: `90s`, `30m`, `2h`, `1h30m`, `1d`. A bare number means seconds. 1s to 7d. |
+| `--max-output-tokens N` | Output token cap for each model call. Default: 4096, or half the smallest context window if that is lower (the same rule as the builder's automatic setting). |
+| `--json` | Stream NDJSON to stdout instead of the final output: one runner event per line (`node-start`, `node-complete`, `node-iteration`, `worker-input`, then `complete` or `error`), followed by a `summary` line with status, cost, model calls and elapsed time. |
+| `--allow-agent-tools` | Give Agent blocks the workspace file tools. Off by default. |
+| `--workspace DIR` | Agent workspace folder (requires `--allow-agent-tools`). Default: `PIPELINE_WORKSPACE`, else `./.pipeline-workspace`. |
+
+Without `--json`, the final output goes to stdout. Progress lines, warnings and a closing summary go to stderr. That lets you redirect the result:
+
+```bash
+echo "Quarterly notes ..." | whittle run summarize.whittle.json --max-calls 20 --max-time 10m > summary.md
+```
+
+Press **Ctrl+C** once to stop the run cleanly: no further model calls are made. Press it again to quit at once.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Completed |
+| 1 | Failed (invalid file or graph, provider error, missing agent tools, ...) |
+| 2 | Usage error (bad arguments) |
+| 3 | Stopped by a budget cap (`--max-cost`, `--max-calls` or `--max-time`) |
+| 130 | Interrupted with Ctrl+C |
+
+When a cap stops the run, the message names the cap, for example `Run stopped: it reached its model-call limit.`
+
+## `whittle validate`
+
+```bash
+whittle validate <file.whittle.json> [--json]
+```
+
+This checks the file and applies the graph rules a run applies. It also reports which models have a key available. It makes no model calls and no network requests. Exit code 0 means the pipeline can run. Missing keys are listed as warnings and do not change the exit code. Exit code 1 means the file or graph is invalid. `--json` prints a machine-readable report that names environment variables but never shows their values.
+
+## API keys
+
+Keys are read from the environment at run time. They are never read from the file or from command-line arguments, and they are never printed. For each model the first variable that is set wins:
+
+1. `WHITTLE_KEY_<MODEL_ID>`: the model's ID from the file, upper-cased, with every character other than A-Z and 0-9 replaced by `_`. For example, model ID `my-writer.v2` reads `WHITTLE_KEY_MY_WRITER_V2`.
+2. A variable for the endpoint's host:
+   - `OPENROUTER_API_KEY` for `openrouter.ai`
+   - `OPENAI_API_KEY` for `api.openai.com`
+   - `DEEPSEEK_API_KEY` for `api.deepseek.com`
+3. `WHITTLE_API_KEY` as a catch-all for any other endpoint.
+
+`whittle validate` shows the variables it checks for each model and the one it would use. Models on `localhost` or `127.x.x.x` may run without a key.
+
+HTTP custom blocks read `WHITTLE_BLOCK_KEY_<BLOCK_ID>` (same naming rule). The key is optional and is sent in the block's configured auth header.
+
+Treat `WHITTLE_API_KEY` with care: it goes to every endpoint that has no more specific variable. Prefer per-model or per-host variables when a pipeline mixes providers.
+
+## Other environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `PIPELINE_ALLOW_LOOPBACK=true` | Allow model and HTTP block endpoints on this machine (`localhost`, `127.0.0.1`, `::1`), the same switch as the web server. Off by default. |
+| `PIPELINE_WORKSPACE` | Default agent workspace folder. |
+| `PIPELINE_ALLOW_COMMANDS=true` | Also give agents `run_command` (only together with agent tools). This is **not a sandbox**: commands run with your user's permissions. |
+| `WHITTLE_ALLOW_AGENT_TOOLS=true` | Enable agent file tools without the flag (CLI) and for the MCP server. |
+
+## MCP server
+
+```bash
+WHITTLE_PIPELINES_DIR=/path/to/pipelines whittle mcp
+# or
+whittle mcp --dir /path/to/pipelines
+```
+
+The server speaks MCP over stdio and is meant to be launched by a local MCP client. It serves the `*.whittle.json` files directly inside that folder.
+
+### Tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_pipelines` | none | One entry per file: name, file name, validity, block counts, models used (name, model ID, host, whether a key is available) and `keys_available`. |
+| `validate_pipeline` | `name` | The same as `whittle validate`: errors and warnings. No model calls. |
+| `run_pipeline` | `name`, `input?`, `max_cost_usd?`, `max_model_calls?`, `max_duration_seconds?`, `wait?` | Starts a run in the server process and returns its `run_id` and status. With `wait: true` it waits up to the wait timeout and returns the output if the run finished. If not, poll `get_run`. `input` defaults to the input saved in the file. |
+| `get_run` | `run_id` | `status` (`running`, `completed`, `failed` or `stopped`, with `stopped_by: "budget"` or `"user"`), output, error, `cost_usd` (null when unknown), `model_calls`, `elapsed_seconds`, the budget in force and the last 20 events (outputs clipped). |
+| `stop_run` | `run_id` | Stops a running run and returns its final state. |
+
+`name` is a file name from `list_pipelines`. The `.whittle.json` suffix is optional. A pipeline's display name also works when no other file has the same name.
+
+**Default caps.** If the caller does not set a cap, a run gets at most **50 model calls** and **30 minutes**. You can change these defaults with environment variables. A caller can still set larger caps, up to the runner's hard limits (256 model calls, 7 days, $10,000).
+
+| Variable | Default |
+| --- | --- |
+| `WHITTLE_PIPELINES_DIR` | (required unless `--dir` is given) |
+| `WHITTLE_MCP_MAX_CALLS` | `50` |
+| `WHITTLE_MCP_MAX_TIME` | `30m` |
+| `WHITTLE_MCP_MAX_COST` | none (set a USD amount to cap cost by default; models without cost data are then stopped) |
+| `WHITTLE_MCP_WAIT_TIMEOUT` | `120s` (longest a `wait: true` call blocks; at most `30m`) |
+| `WHITTLE_ALLOW_AGENT_TOOLS` | off |
+
+The server holds runs in memory only. They disappear when it exits, and running runs are stopped when the client disconnects.
+
+### Client configuration
+
+Claude Desktop (`claude_desktop_config.json`) and project-scoped Claude Code (`.mcp.json`) both use this shape. Use absolute paths. Desktop clients do not start the server from your project folder and do not load your shell profile.
+
+```json
+{
+  "mcpServers": {
+    "whittle": {
+      "command": "node",
+      "args": ["/absolute/path/to/whittle/web/.whittle-cli/cli/whittle.js", "mcp"],
+      "env": {
+        "WHITTLE_PIPELINES_DIR": "/absolute/path/to/pipelines",
+        "OPENROUTER_API_KEY": "<your OpenRouter key>",
+        "WHITTLE_MCP_MAX_CALLS": "30"
+      }
+    }
+  }
+}
+```
+
+With Claude Code you can also register the server from the command line. The server inherits environment variables from the Claude Code process, so keys exported in the shell you start Claude Code from are available to it:
+
+```bash
+claude mcp add whittle --env WHITTLE_PIPELINES_DIR=/absolute/path/to/pipelines \
+  -- node /absolute/path/to/whittle/web/.whittle-cli/cli/whittle.js mcp
+```
+
+Do not commit a config file that contains a real key.
+
+## Safety notes
+
+- **Money.** Runs call paid models with your keys. The CLI applies only the caps you pass. The MCP server always applies default call and time caps because the caller is an automated agent.
+- **Keys.** Keys come from the environment only. They are held in process memory for the length of a run, sent only to the endpoint they belong to, and never written to output, NDJSON events, MCP results or logs.
+- **Files.** The MCP server only opens plain file names inside its pipelines folder. It rejects paths, `..`, hidden files and symlinks that resolve outside the folder. Treat pipeline files like code: prompts and HTTP blocks run with your keys.
+- **Agent tools** stay off unless you enable them (`--allow-agent-tools` or `WHITTLE_ALLOW_AGENT_TOOLS=true`). When enabled, agents can read and write files only inside the workspace folder. For the MCP server, that is `PIPELINE_WORKSPACE`, or `.pipeline-workspace` inside the pipelines folder. Hidden folders are never listed as pipelines, so agents cannot add runnable pipelines. `run_command` additionally needs `PIPELINE_ALLOW_COMMANDS=true` and is not a sandbox.
+- **Network.** Model and HTTP block requests go through the same guarded adapters as the web server: HTTPS to public addresses with DNS pinning, and loopback only with `PIPELINE_ALLOW_LOOPBACK=true`.
+- **Content.** Inputs and outputs are sent to the models and endpoints the pipeline uses. `--json` output and MCP results can contain them. `worker-input` events include the exact messages sent to worker models.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { CustomBlockDefinition, PipelineGraph, StudioModel } from "../lib/pipeline";
-import { createPipelineFile, importPipelineFile, pipelineFileName, PipelineFileError } from "../components/pipeline/pipeline-file";
+import { createPipelineFile, importPipelineFile, parsePipelineFile, pipelineFileName, PipelineFileError } from "../components/pipeline/pipeline-file";
 import { initialState } from "../components/pipeline/studio-state";
 
 const model = (id: string, name = id, extra: Partial<StudioModel> = {}): StudioModel => ({
@@ -101,5 +101,25 @@ export function registerPipelineFileTests(test: (name: string, run: () => void |
     const result = importPipelineFile(JSON.stringify(extra), state);
     assert.ok(!("injected" in result.pipeline.graph.nodes[0]));
     assert.ok(result.models.every((m) => m.apiKey === undefined));
+  });
+
+  test("parsePipelineFile validates a file on its own and never returns keys", () => {
+    const parsed = parsePipelineFile(exported());
+    assert.equal(parsed.name, "Daily brief");
+    assert.equal(parsed.input, "seed");
+    assert.deepEqual(parsed.models.map((m) => m.id), ["m-writer"]);
+    assert.deepEqual(parsed.customBlocks.map((b) => b.id), ["b-fetch"]);
+    assert.deepEqual(parsed.graph.nodes.map((n) => n.id), ["start", "write", "fetch", "output"]);
+    const smuggled = JSON.parse(exported());
+    smuggled.models[0].apiKey = "smuggled-key-value";
+    smuggled.customBlocks[0].apiKey = "smuggled-key-value";
+    smuggled.pipeline.graph.nodes[1].injected = true;
+    const clean = parsePipelineFile(JSON.stringify(smuggled));
+    assert.ok(!JSON.stringify(clean).includes("smuggled") && !JSON.stringify(clean).includes("injected"));
+    assert.throws(() => parsePipelineFile("x".repeat(2 * 1024 * 1024 + 1)), /larger than 2 MiB/);
+    assert.throws(() => parsePipelineFile("[]"), /not a Whittle pipeline/);
+    const orphan = JSON.parse(exported());
+    orphan.customBlocks = [];
+    assert.throws(() => parsePipelineFile(JSON.stringify(orphan)), PipelineFileError);
   });
 }

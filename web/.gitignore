@@ -13,6 +13,9 @@ blob-report/
 # Selftest build output (created by `npm run pipeline:test`)
 .pipeline-selftest/
 
+# Headless CLI build output (created by `npm run cli:build`)
+.whittle-cli/
+
 # Tool caches
 *.tsbuildinfo
 .eslintcache
