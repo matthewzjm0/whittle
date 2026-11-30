@@ -1,6 +1,6 @@
 import { validateRunBudget } from "./budget";
 import type {
-  CompletionResult, CustomBlockDefinition, CustomAction, Message, ModelConnection, PipelineGraph, PipelineRequest, ReasoningEffort, StudioModel, ToolCall, ToolSpec,
+  CompletionResult, CustomBlockDefinition, CustomAction, Message, ModelApi, ModelConnection, PipelineGraph, PipelineRequest, ReasoningEffort, StudioModel, ToolCall, ToolSpec,
 } from "./types";
 import { LIMITS, PipelineError } from "./limits";
 import { isDelegationAuto } from "./delegation";
@@ -63,15 +63,21 @@ export function isVariableName(value: unknown): value is string {
     && !["input", "value", "__proto__", "prototype", "constructor"].includes(value);
 }
 
+/** Accepts an absent api (OpenAI-compatible) or one of the native adapters. */
+export function isModelApi(value: unknown): value is ModelApi | undefined {
+  return value === undefined || value === "openai" || value === "anthropic" || value === "gemini";
+}
+
 export function validateModels(value: unknown): asserts value is StudioModel[] {
   if (!Array.isArray(value) || value.length > LIMITS.models) throw new PipelineError("models");
   const ids = new Set<string>();
   for (const model of value) {
-    if (!record(model) || !keys(model, ["id", "name", "model", "baseUrl", "contextWindow", "apiKey", "outputTokenField", "inputCostPerMillion", "outputCostPerMillion"])
+    if (!record(model) || !keys(model, ["id", "name", "model", "baseUrl", "contextWindow", "apiKey", "api", "outputTokenField", "inputCostPerMillion", "outputCostPerMillion"])
       || !text(model.id, 128, 1) || ids.has(model.id)
       || !text(model.name, 128, 1) || !text(model.model, 256, 1) || !model.model.trim()
       || !text(model.baseUrl, 2048, 1)
       || !integer(model.contextWindow, LIMITS.minContextTokens, LIMITS.contextTokens)
+      || !isModelApi(model.api)
       || !(model.outputTokenField === undefined || model.outputTokenField === "max_tokens" || model.outputTokenField === "max_completion_tokens")
       || !(model.inputCostPerMillion === undefined || finiteNonNegative(model.inputCostPerMillion) && model.inputCostPerMillion <= 1_000_000)
       || !(model.outputCostPerMillion === undefined || finiteNonNegative(model.outputCostPerMillion) && model.outputCostPerMillion <= 1_000_000)
@@ -84,7 +90,8 @@ export function validateModels(value: unknown): asserts value is StudioModel[] {
 }
 
 export function validateModelConnection(value: unknown): asserts value is ModelConnection {
-  if (!record(value) || !keys(value, ["baseUrl", "apiKey"])
+  if (!record(value) || !keys(value, ["baseUrl", "apiKey", "api"])
+    || !isModelApi(value.api)
     || !text(value.baseUrl, 2048, 1)
     || !(value.apiKey === undefined || (text(value.apiKey, 4096) && /^[\x21-\x7e]*$/.test(value.apiKey)))) {
     throw new PipelineError("models");

@@ -135,8 +135,9 @@ export function serializeState(state: StudioState, includeModelKeys = true): str
     version: 3,
     // Model API keys are stored locally by user request so runs survive a reload.
     // Custom block credentials stay memory-only.
-    models: state.models.map(({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion, apiKey }) => ({
+    models: state.models.map(({ id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion, apiKey }) => ({
       id, name, model, baseUrl, contextWindow,
+      ...(api && api !== "openai" ? { api } : {}),
       ...(outputTokenField ? { outputTokenField } : {}),
       ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
       ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
@@ -181,9 +182,10 @@ export function restoreState(raw: string): StudioState {
   // Model API keys may be stored locally by user choice; custom block credentials are still never restored.
   const models = parsed.models.map((rawModel) => {
     if (!rawModel || typeof rawModel !== "object") throw new Error("Invalid saved models.");
-    const { id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion } = rawModel;
+    const { id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion } = rawModel;
     return {
       id, name, model, baseUrl, contextWindow,
+      ...(api === "anthropic" || api === "gemini" ? { api } : {}),
       ...(outputTokenField ? { outputTokenField } : {}),
       ...(typeof inputCostPerMillion === "number" ? { inputCostPerMillion } : {}),
       ...(typeof outputCostPerMillion === "number" ? { outputCostPerMillion } : {}),

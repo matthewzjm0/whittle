@@ -1,6 +1,6 @@
 // Browser-safe entry point. Server networking is imported directly from ./provider.
 export type {
-  StudioModel, ModelConnection, ModelChoice, Message, PipelineNode, PipelineEdge, PipelineGraph, PipelineEvent,
+  StudioModel, ModelApi, ModelConnection, ModelChoice, Message, PipelineNode, PipelineEdge, PipelineGraph, PipelineEvent,
   TokenUsage, CompletionResult, Complete, PipelineRequest, CustomAction, CustomBlockDefinition, CustomHttpRequest, CustomHttp,
   DelegationAuto, ReasoningEffort, ToolCall, ToolSpec, AgentTools,
 } from "./types";

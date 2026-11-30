@@ -75,6 +75,8 @@ Keys are read from the environment at run time. They are never read from the fil
    - `OPENROUTER_API_KEY` for `openrouter.ai`
    - `OPENAI_API_KEY` for `api.openai.com`
    - `DEEPSEEK_API_KEY` for `api.deepseek.com`
+   - `ANTHROPIC_API_KEY` for `api.anthropic.com`
+   - `GEMINI_API_KEY`, then `GOOGLE_API_KEY`, for `generativelanguage.googleapis.com`
 3. `WHITTLE_API_KEY` as a catch-all.
 
 The generic variables (`WHITTLE_KEY_<MODEL_ID>` and `WHITTLE_API_KEY`) are only sent to the well-known hosts above, to endpoints on this machine, and to hostnames you list in `WHITTLE_KEY_HOSTS` (comma-separated, subdomains included), for example `WHITTLE_KEY_HOSTS=gateway.example.com`. A pipeline file chooses its own model IDs and endpoints, so this stops an untrusted file from pointing a model at its own server to collect your keys. Host variables such as `OPENROUTER_API_KEY` only ever go to their own host.

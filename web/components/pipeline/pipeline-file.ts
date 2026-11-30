@@ -39,9 +39,10 @@ function nodeModelIds(node: PipelineNode): string[] {
     .filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
-function publicModel({ id, name, model, baseUrl, contextWindow, outputTokenField, inputCostPerMillion, outputCostPerMillion }: StudioModel): PublicModel {
+function publicModel({ id, name, model, baseUrl, contextWindow, api, outputTokenField, inputCostPerMillion, outputCostPerMillion }: StudioModel): PublicModel {
   return {
     id, name, model, baseUrl, contextWindow,
+    ...(api && api !== "openai" ? { api } : {}),
     ...(outputTokenField ? { outputTokenField } : {}),
     ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
     ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
@@ -284,7 +285,7 @@ export function importPipelineFile(
   const modelMap = new Map<string, string>();
   const addedModels: string[] = [];
   for (const fileModel of fileModels) {
-    const matches = models.filter((model) => model.baseUrl === fileModel.baseUrl && model.model === fileModel.model);
+    const matches = models.filter((model) => model.baseUrl === fileModel.baseUrl && model.model === fileModel.model && (model.api ?? "openai") === (fileModel.api ?? "openai"));
     const match = matches.find((model) => model.id === fileModel.id) ?? matches[0];
     if (match) { modelMap.set(fileModel.id, match.id); continue; }
     const id = uniqueId((candidate) => models.some((model) => model.id === candidate), fileModel.id);

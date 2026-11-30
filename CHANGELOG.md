@@ -13,6 +13,7 @@
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
 - **Claude Code plugin** (this repo is a marketplace): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
+- **Native Anthropic and Google Gemini APIs.** Models can use the Anthropic Messages API or the Gemini generateContent API directly (new `api` model field, new presets in Add model), including model discovery and Agent tool calls. The headless CLI reads `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` then `GOOGLE_API_KEY`. Reasoning effort is not sent to these APIs.
 
 ### Changed
 - Licensed under Apache-2.0 from this release on. v0.1.0 and v0.2.0 remain MIT.
