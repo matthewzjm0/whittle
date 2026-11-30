@@ -12,7 +12,7 @@ Loopback model and custom HTTP endpoints, including local OpenAI-compatible serv
 
 ```powershell
 $env:PIPELINE_ALLOW_LOOPBACK = 'true'
-npm run dev --workspace=apps/web -- --hostname 127.0.0.1
+npm run dev -- --hostname 127.0.0.1
 ```
 
 This studio is a single-user local tool, not a hosted multi-user service. Do not expose a loopback-enabled app to an untrusted network. Production hosting needs authentication, authorization, and per-user storage first. Non-loopback private addresses, unsafe DNS results, and provider redirects are blocked.
