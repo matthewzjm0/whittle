@@ -182,7 +182,7 @@ export function PipelineStudio() {
     runMetrics.clear();
     setState((previous) => applyWorkspaceBackup(previous, restored));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
-    setStatus("Workspace restored from backup.");
+    setStatus("Replaced the workspace with the backup.");
   }
 
   function downloadUnreadableStorage() {
