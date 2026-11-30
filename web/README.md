@@ -18,6 +18,8 @@ npm run build      # production build
 npm start          # serve the production build
 ```
 
+Exported `.whittle.json` pipelines can also run outside the browser: a headless `whittle` CLI (`npm run cli:build`, then `node .whittle-cli/cli/whittle.js run my.whittle.json`) and a local stdio MCP server for MCP clients. See [`docs/cli-and-mcp.md`](./docs/cli-and-mcp.md).
+
 ## Security model
 
 - Model API keys are saved unencrypted in browser storage. Custom-block API keys stay in memory; workspace exports exclude both.

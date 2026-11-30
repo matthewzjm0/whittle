@@ -1,0 +1,351 @@
+// MCP tool handlers as plain async functions, independent of the stdio transport (see server.ts),
+// so they can be tested with a fake model adapter. Runs execute in-process through the server's
+// RunManager with history kept in memory only; API keys come from the environment at run start.
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { BUDGET_LIMITS } from "../../lib/pipeline/budget";
+import type { RunBudget } from "../../lib/pipeline/budget";
+import { RunManager, validateRunId, validateRunStart } from "../../lib/pipeline/jobs";
+import type { RunEvent, RunSummary } from "../../lib/pipeline/jobs";
+import { LIMITS, PipelineError, safeError } from "../../lib/pipeline/limits";
+import type { AgentTools, Complete, CustomHttp } from "../../lib/pipeline/types";
+import { durationBudget, UsageError } from "../args";
+import { defaultOutputTokens, parsePipelineText, SetupError, validatePipeline } from "../engine";
+import type { ParsedPipelineFile, ValidationReport } from "../engine";
+import { applyKeys, type Env } from "../keys";
+
+export const PIPELINE_SUFFIX = ".whittle.json";
+const MAX_LISTED = 200;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const RECENT_EVENTS = 20;
+const EVENT_OUTPUT_CHARS = 500;
+const RESULT_OUTPUT_CHARS = 100_000;
+
+/** A safe message for the MCP client; anything else is reported generically. */
+export class McpToolError extends Error {}
+
+export type McpConfig = {
+  /** Caps applied when the caller omits them. */
+  defaultMaxModelCalls: number;
+  defaultMaxDurationMs: number;
+  defaultMaxCostUsd?: number;
+  /** Longest a run_pipeline call with wait=true blocks before returning a still-running run. */
+  maxWaitMs: number;
+  agentTools: boolean;
+};
+
+export const MCP_DEFAULTS = { maxModelCalls: 50, maxDurationMs: 30 * 60_000, maxWaitMs: 120_000, maxWaitCeilingMs: 30 * 60_000 } as const;
+
+/** Reads WHITTLE_MCP_* settings. Values are validated and never exceed the runner's hard limits. */
+export function mcpConfigFromEnv(env: Env): McpConfig {
+  const set = (name: string) => env[name] !== undefined && env[name]!.trim() !== "" ? env[name]!.trim() : undefined;
+  const calls = set("WHITTLE_MCP_MAX_CALLS");
+  if (calls !== undefined && !(/^\d+$/.test(calls) && Number(calls) >= 1 && Number(calls) <= LIMITS.pipelineModelCalls)) {
+    throw new UsageError(`WHITTLE_MCP_MAX_CALLS must be a whole number from 1 to ${LIMITS.pipelineModelCalls}.`);
+  }
+  const cost = set("WHITTLE_MCP_MAX_COST");
+  if (cost !== undefined && !(/^\d+(?:\.\d+)?$/.test(cost) && Number(cost) > 0 && Number(cost) <= BUDGET_LIMITS.maxCostUsd)) {
+    throw new UsageError(`WHITTLE_MCP_MAX_COST must be a number greater than 0 and at most ${BUDGET_LIMITS.maxCostUsd}.`);
+  }
+  const time = set("WHITTLE_MCP_MAX_TIME");
+  const wait = set("WHITTLE_MCP_WAIT_TIMEOUT");
+  const maxWaitMs = wait === undefined ? MCP_DEFAULTS.maxWaitMs : durationBudget("WHITTLE_MCP_WAIT_TIMEOUT", wait);
+  if (maxWaitMs > MCP_DEFAULTS.maxWaitCeilingMs) throw new UsageError("WHITTLE_MCP_WAIT_TIMEOUT must be at most 30m.");
+  return {
+    defaultMaxModelCalls: calls === undefined ? MCP_DEFAULTS.maxModelCalls : Number(calls),
+    defaultMaxDurationMs: time === undefined ? MCP_DEFAULTS.maxDurationMs : durationBudget("WHITTLE_MCP_MAX_TIME", time),
+    ...(cost === undefined ? {} : { defaultMaxCostUsd: Number(cost) }),
+    maxWaitMs,
+    agentTools: ["1", "true", "yes", "on"].includes((env.WHITTLE_ALLOW_AGENT_TOOLS ?? "").trim().toLowerCase()),
+  };
+}
+
+export type McpContext = {
+  /** Folder holding the .whittle.json files. Only files directly in it (or resolving inside it) can be used. */
+  dir: string;
+  env: Env;
+  complete: Complete;
+  customHttp: CustomHttp;
+  config: McpConfig;
+  /** Only called when config.agentTools is true. */
+  agentTools?: () => Promise<AgentTools | undefined>;
+  now?: () => number;
+};
+
+type Loaded = { file: string; pipeline: ParsedPipelineFile };
+
+function record(value: unknown): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new McpToolError("Arguments must be an object.");
+  return value as Record<string, unknown>;
+}
+
+function inside(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+/** Rejects anything but a plain file name: no separators, no "..", no hidden files, no NUL. */
+function safeFileName(name: string): string | undefined {
+  if (!name || name.length > 255 || /[/\\\0]/.test(name) || name.startsWith(".")) return undefined;
+  return name.endsWith(PIPELINE_SUFFIX) ? name : `${name}${PIPELINE_SUFFIX}`;
+}
+
+function clip(text: string | undefined, max: number): string | undefined {
+  if (text === undefined || text.length <= max) return text;
+  return `${text.slice(0, max)}\n... [truncated ${text.length - max} characters]`;
+}
+
+const BUDGET_STOPS = (["budgetCost", "budgetUnknownCost", "budgetCalls", "budgetTime"] as const)
+  .map((code) => new PipelineError(code).message.replace(/\.$/, ""));
+
+export function createMcpHandlers(context: McpContext) {
+  const now = context.now ?? Date.now;
+  let tools: Promise<AgentTools | undefined> | undefined;
+  const manager = new RunManager({
+    dir: null,
+    complete: () => context.complete,
+    customHttp: context.customHttp,
+    ...(context.config.agentTools && context.agentTools ? { agentTools: () => (tools ??= context.agentTools!()) } : {}),
+    now,
+  });
+  const names = new Map<string, string>();
+
+  async function root(): Promise<string> {
+    try {
+      const real = await fs.realpath(context.dir);
+      if (!(await fs.stat(real)).isDirectory()) throw new Error("not a directory");
+      return real;
+    } catch {
+      throw new McpToolError("The pipelines folder is not available.");
+    }
+  }
+
+  /** Resolves a file name inside the folder, refusing symlinks or paths that lead outside it. */
+  async function resolveFile(rootReal: string, fileName: string): Promise<string | undefined> {
+    let real: string;
+    try { real = await fs.realpath(path.join(rootReal, fileName)); }
+    catch { return undefined; }
+    if (!inside(rootReal, real)) throw new McpToolError(`"${fileName}" resolves outside the pipelines folder.`);
+    return real;
+  }
+
+  async function readPipeline(real: string): Promise<ParsedPipelineFile> {
+    try {
+      const stat = await fs.stat(real);
+      if (!stat.isFile()) throw new SetupError("Not a regular file.");
+      if (stat.size > MAX_FILE_BYTES) throw new SetupError("Pipeline file is larger than 2 MiB.");
+      return parsePipelineText(await fs.readFile(real, "utf8"));
+    } catch (error) {
+      throw new McpToolError(error instanceof SetupError ? error.message : "Cannot read the pipeline file.");
+    }
+  }
+
+  async function pipelineFiles(rootReal: string): Promise<string[]> {
+    let entries: string[];
+    try { entries = await fs.readdir(rootReal); }
+    catch { throw new McpToolError("The pipelines folder cannot be read."); }
+    return entries.filter((entry) => entry.endsWith(PIPELINE_SUFFIX) && !entry.startsWith(".")).sort().slice(0, MAX_LISTED);
+  }
+
+  /** Accepts a file name (with or without .whittle.json) or a pipeline's display name if it is unique. */
+  async function load(nameValue: unknown): Promise<Loaded> {
+    if (typeof nameValue !== "string" || !nameValue.trim()) throw new McpToolError("name is required.");
+    const name = nameValue.trim();
+    const rootReal = await root();
+    const fileName = safeFileName(name);
+    const isPathLike = /[/\\\0]/.test(name) || name.startsWith(".");
+    if (isPathLike) throw new McpToolError("name must be a pipeline file name from list_pipelines, not a path.");
+    if (fileName) {
+      const real = await resolveFile(rootReal, fileName);
+      if (real) return { file: fileName, pipeline: await readPipeline(real) };
+    }
+    const matches: Loaded[] = [];
+    for (const file of await pipelineFiles(rootReal)) {
+      try {
+        const real = await resolveFile(rootReal, file);
+        if (!real) continue;
+        const pipeline = await readPipeline(real);
+        if (pipeline.name.trim() === name) matches.push({ file, pipeline });
+      } catch { /* Unreadable or escaping files are not matched by display name. */ }
+    }
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) throw new McpToolError(`More than one pipeline is named "${name}"; use its file name.`);
+    throw new McpToolError(`No pipeline named "${name}" in the pipelines folder.`);
+  }
+
+  function describe(file: string, report: ValidationReport) {
+    return {
+      name: report.name,
+      file,
+      valid: report.ok,
+      blocks: report.blocks,
+      agent_blocks: report.agentBlocks,
+      http_blocks: report.httpBlocks,
+      models: report.models.map((model) => ({ name: model.name, model: model.model, host: model.host, key_available: model.keyAvailable })),
+      keys_available: report.keysAvailable,
+    };
+  }
+
+  async function listPipelines() {
+    const rootReal = await root();
+    const pipelines: Array<Record<string, unknown>> = [];
+    for (const file of await pipelineFiles(rootReal)) {
+      try {
+        const real = await resolveFile(rootReal, file);
+        if (!real) continue;
+        const pipeline = await readPipeline(real);
+        pipelines.push(describe(file, validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools })));
+      } catch (error) {
+        pipelines.push({ file, valid: false, error: error instanceof McpToolError ? error.message : "Cannot read the pipeline file." });
+      }
+    }
+    return { pipelines, agent_tools_enabled: context.config.agentTools };
+  }
+
+  async function validate(args: unknown) {
+    const { file, pipeline } = await load(record(args).name);
+    const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
+    return { ...describe(file, report), errors: report.errors, warnings: report.warnings };
+  }
+
+  function eventView(event: RunEvent, labels: Map<string, string> | undefined) {
+    return {
+      seq: event.seq,
+      type: event.type,
+      ...(event.nodeId ? { block: labels?.get(event.nodeId) ?? event.nodeId } : {}),
+      ...(event.iteration === undefined ? {} : { iteration: event.iteration }),
+      ...(event.tool ? { tool: event.tool } : {}),
+      ...(event.output === undefined || event.type === "complete" ? {} : { output: clip(event.output, EVENT_OUTPUT_CHARS) }),
+      ...(event.error ? { error: event.error } : {}),
+      ...(event.usage ? { usage: event.usage } : {}),
+    };
+  }
+
+  const labelsByRun = new Map<string, Map<string, string>>();
+
+  function view(run: RunSummary, events: RunEvent[]) {
+    const budgetStop = run.status === "failed" && !!run.error && BUDGET_STOPS.some((message) => run.error!.startsWith(message));
+    const status = budgetStop ? "stopped" : run.status === "interrupted" ? "failed" : run.status;
+    return {
+      run_id: run.id,
+      pipeline: run.pipelineName,
+      file: names.get(run.id),
+      status,
+      ...(status === "stopped" ? { stopped_by: budgetStop ? "budget" : "user" } : {}),
+      ...(run.output === undefined ? {} : { output: clip(run.output, RESULT_OUTPUT_CHARS) }),
+      ...(run.error ? { error: run.error } : {}),
+      cost_usd: run.spend.costKnown ? run.spend.cost : null,
+      cost_known: run.spend.costKnown,
+      model_calls: run.spend.modelCalls,
+      elapsed_seconds: Math.round(((run.finishedAt ?? now()) - run.createdAt) / 100) / 10,
+      budget: {
+        ...(run.budget.maxCostUsd === undefined ? {} : { max_cost_usd: run.budget.maxCostUsd }),
+        ...(run.budget.maxModelCalls === undefined ? {} : { max_model_calls: run.budget.maxModelCalls }),
+        ...(run.budget.maxDurationMs === undefined ? {} : { max_duration_seconds: run.budget.maxDurationMs / 1000 }),
+      },
+      ...(run.usage ? { usage: run.usage } : {}),
+      recent_events: events.map((event) => eventView(event, labelsByRun.get(run.id))),
+    };
+  }
+
+  function snapshot(id: string) {
+    const found = manager.get(id, 0);
+    if (!found) throw new McpToolError("Unknown run_id. Runs are kept in memory until the MCP server stops.");
+    const recent = manager.get(id, Math.max(0, found.run.eventCount - RECENT_EVENTS))!;
+    return view(recent.run, recent.events.slice(-RECENT_EVENTS));
+  }
+
+  function runId(value: unknown): string {
+    try { return validateRunId(value); }
+    catch { throw new McpToolError("run_id must be a run ID returned by run_pipeline."); }
+  }
+
+  function budgetFrom(args: Record<string, unknown>): RunBudget {
+    const { max_cost_usd: cost, max_model_calls: calls, max_duration_seconds: seconds } = args;
+    if (cost !== undefined && !(typeof cost === "number" && Number.isFinite(cost) && cost > 0 && cost <= BUDGET_LIMITS.maxCostUsd)) {
+      throw new McpToolError(`max_cost_usd must be greater than 0 and at most ${BUDGET_LIMITS.maxCostUsd}.`);
+    }
+    if (calls !== undefined && !(Number.isInteger(calls) && (calls as number) >= 1 && (calls as number) <= LIMITS.pipelineModelCalls)) {
+      throw new McpToolError(`max_model_calls must be a whole number from 1 to ${LIMITS.pipelineModelCalls}.`);
+    }
+    const maxSeconds = BUDGET_LIMITS.maxDurationMs / 1000;
+    if (seconds !== undefined && !(typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 1 && seconds <= maxSeconds)) {
+      throw new McpToolError(`max_duration_seconds must be from 1 to ${maxSeconds}.`);
+    }
+    const maxCostUsd = (cost as number | undefined) ?? context.config.defaultMaxCostUsd;
+    return {
+      ...(maxCostUsd === undefined ? {} : { maxCostUsd }),
+      maxModelCalls: (calls as number | undefined) ?? context.config.defaultMaxModelCalls,
+      maxDurationMs: seconds === undefined ? context.config.defaultMaxDurationMs : Math.round((seconds as number) * 1000),
+    };
+  }
+
+  async function run(argsValue: unknown) {
+    const args = record(argsValue);
+    if (args.input !== undefined && typeof args.input !== "string") throw new McpToolError("input must be a string.");
+    if (typeof args.input === "string" && args.input.length > LIMITS.inputChars) throw new McpToolError(`input is longer than ${LIMITS.inputChars} characters.`);
+    if (args.wait !== undefined && typeof args.wait !== "boolean") throw new McpToolError("wait must be true or false.");
+    const budget = budgetFrom(args);
+    const { file, pipeline } = await load(args.name);
+    const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
+    if (!report.ok) throw new McpToolError(`The pipeline is invalid: ${report.errors.join(" ")}`);
+    if (report.agentBlocks && !context.config.agentTools) {
+      throw new McpToolError("This pipeline has Agent blocks, which need agent file tools. Start the MCP server with WHITTLE_ALLOW_AGENT_TOOLS=true to allow them.");
+    }
+    const { models, customBlocks } = applyKeys(pipeline.models, pipeline.customBlocks, context.env);
+    let summary: RunSummary;
+    try {
+      const request = validateRunStart({
+        graph: pipeline.graph, models, customBlocks,
+        input: typeof args.input === "string" ? args.input : pipeline.input,
+        maxOutputTokens: defaultOutputTokens(pipeline),
+        budget,
+        pipelineName: report.name.slice(0, 128),
+      });
+      summary = await manager.start(request);
+    } catch (error) {
+      throw new McpToolError(safeError(error).message);
+    }
+    // Forget labels of runs the manager has pruned from its bounded history.
+    for (const id of names.keys()) if (!manager.get(id)) { names.delete(id); labelsByRun.delete(id); }
+    names.set(summary.id, file);
+    labelsByRun.set(summary.id, new Map(pipeline.graph.nodes.map((node) => [node.id, node.label || node.type])));
+    if (args.wait === true) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        manager.settled(summary.id),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, context.config.maxWaitMs); }),
+      ]);
+      if (timer) clearTimeout(timer);
+      const result = snapshot(summary.id);
+      return result.status === "running"
+        ? { ...result, note: `Still running after ${context.config.maxWaitMs / 1000}s. Poll get_run with this run_id.` }
+        : result;
+    }
+    return { ...snapshot(summary.id), warnings: report.warnings };
+  }
+
+  async function getRun(args: unknown) {
+    return snapshot(runId(record(args).run_id));
+  }
+
+  async function stopRun(args: unknown) {
+    const id = runId(record(args).run_id);
+    if (!manager.get(id)) throw new McpToolError("Unknown run_id. Runs are kept in memory until the MCP server stops.");
+    const stopping = manager.stop(id);
+    if (stopping) await manager.settled(id);
+    return { ...snapshot(id), stop_requested: stopping };
+  }
+
+  /** Stops every running run and waits for them to settle (server shutdown). */
+  async function shutdown() {
+    const running = manager.list().filter((item) => item.status === "running").map((item) => item.id);
+    for (const id of running) manager.stop(id);
+    await Promise.all(running.map((id) => manager.settled(id)));
+  }
+
+  return { listPipelines, validatePipeline: validate, runPipeline: run, getRun, stopRun, shutdown };
+}
+
+export type McpHandlers = ReturnType<typeof createMcpHandlers>;

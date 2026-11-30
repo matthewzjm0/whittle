@@ -131,17 +131,23 @@ export type PipelineImport = {
   addedBlocks: string[];
 };
 
+export type ParsedPipelineFile = {
+  name: string;
+  input: string;
+  graph: PipelineGraph;
+  /** Models from the file, always without API keys. */
+  models: StudioModel[];
+  /** Custom blocks from the file, always without API keys. */
+  customBlocks: CustomBlockDefinition[];
+};
+
 /**
- * Parses a pipeline file and merges it into the workspace. Models are matched by endpoint and model ID,
- * custom blocks by name and identical action; anything new is added (models without keys). The pipeline
- * itself is always added as a new, unsaved draft so it is reviewed before it can run.
+ * Parses and validates a pipeline file without touching any workspace. Keys in the file are dropped,
+ * unknown node fields are stripped, and every model or block the graph refers to must be in the file.
+ * Used by the browser import and by the headless CLI and MCP server.
  */
-export function importPipelineFile(
-  text: string,
-  workspace: { models: StudioModel[]; customBlocks: CustomBlockDefinition[]; pipelines: SavedPipeline[] },
-): PipelineImport {
+export function parsePipelineFile(text: string): ParsedPipelineFile {
   if (text.length > PIPELINE_FILE_MAX_CHARS) throw new PipelineFileError("Pipeline file is larger than 2 MiB.");
-  if (workspace.pipelines.length >= 100) throw new PipelineFileError("You can save up to 100 pipelines. Delete one before importing.");
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new PipelineFileError("This file is not valid JSON."); }
   if (!record(parsed) || parsed.format !== PIPELINE_FILE_FORMAT) throw new PipelineFileError("This is not a Whittle pipeline file.");
@@ -174,6 +180,21 @@ export function importPipelineFile(
   if (graph.nodes.some((node) => nodeModelIds(node).some((id) => !fileModelIds.has(id)) || (node.customBlockId !== undefined && !fileBlockIds.has(node.customBlockId)))) {
     throw new PipelineFileError("The pipeline refers to a model or custom block that the file does not include.");
   }
+  return { name: pipeline.name, input: pipeline.input, graph, models: fileModels, customBlocks: fileBlocks };
+}
+
+/**
+ * Parses a pipeline file and merges it into the workspace. Models are matched by endpoint and model ID,
+ * custom blocks by name and identical action; anything new is added (models without keys). The pipeline
+ * itself is always added as a new, unsaved draft so it is reviewed before it can run.
+ */
+export function importPipelineFile(
+  text: string,
+  workspace: { models: StudioModel[]; customBlocks: CustomBlockDefinition[]; pipelines: SavedPipeline[] },
+): PipelineImport {
+  if (text.length > PIPELINE_FILE_MAX_CHARS) throw new PipelineFileError("Pipeline file is larger than 2 MiB.");
+  if (workspace.pipelines.length >= 100) throw new PipelineFileError("You can save up to 100 pipelines. Delete one before importing.");
+  const { name: fileName, input: fileInput, graph, models: fileModels, customBlocks: fileBlocks } = parsePipelineFile(text);
 
   const models = [...workspace.models];
   const modelMap = new Map<string, string>();
@@ -220,10 +241,10 @@ export function importPipelineFile(
   };
   if (!isValidSavedGraph(remapped, models, customBlocks)) throw new PipelineFileError("The pipeline could not be matched to this workspace's models and blocks.");
 
-  const baseName = pipeline.name.trim() || "Imported pipeline";
+  const baseName = fileName.trim() || "Imported pipeline";
   const name = (workspace.pipelines.some((existing) => existing.name === baseName) ? `${baseName} (imported)` : baseName).slice(0, 100);
   return {
-    pipeline: { id: crypto.randomUUID(), name, graph: remapped, input: pipeline.input, saved: false },
+    pipeline: { id: crypto.randomUUID(), name, graph: remapped, input: fileInput, saved: false },
     models, customBlocks, addedModels, addedBlocks,
   };
 }
