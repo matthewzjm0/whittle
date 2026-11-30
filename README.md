@@ -1,8 +1,8 @@
 # Whittle
 
-A local-first, model-neutral pipeline builder and chat workspace for OpenAI-compatible LLMs. Design multi-step pipelines (model calls, orchestrator/worker groups, agent blocks, checks, variables, custom HTTP actions) on a canvas, save them, and run them, or chat one-on-one, with models you connect yourself.
+A local-first, model-neutral pipeline builder and chat workspace for LLMs (OpenAI-compatible, Anthropic and Gemini APIs). Design multi-step pipelines (model calls, orchestrator/worker groups, agent blocks, checks, variables, custom HTTP actions) on a canvas, save them, and run them, or chat one-on-one, with models you connect yourself.
 
-- Works with OpenRouter, OpenAI, DeepSeek, or any OpenAI-compatible endpoint. No bundled key, no default provider, no middleman.
+- Works with OpenRouter, OpenAI, DeepSeek, Anthropic and Google Gemini (native APIs), or any OpenAI-compatible endpoint. No bundled key, no default provider, no middleman.
 - Runs on your machine. Workspace data stays in your browser; requests go through the app's own local server route.
 - Single-user local tool, not a hosted multi-user service.
 

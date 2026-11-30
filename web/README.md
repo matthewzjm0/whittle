@@ -1,8 +1,8 @@
 # Whittle
 
-A local-first, model-neutral pipeline builder and chat workspace for OpenAI-compatible LLMs. Design multi-step pipelines (model calls, delegated "team" blocks, conditions, variables, custom HTTP/model actions) on a canvas, save them, and run them — or plain one-on-one chat — with models you connect yourself.
+A local-first, model-neutral pipeline builder and chat workspace for LLMs (OpenAI-compatible, Anthropic and Gemini APIs). Design multi-step pipelines (model calls, delegated "team" blocks, conditions, variables, custom HTTP/model actions) on a canvas, save them, and run them — or plain one-on-one chat — with models you connect yourself.
 
-- Works with OpenRouter, OpenAI, DeepSeek, or any OpenAI-compatible endpoint; no preselected providers.
+- Works with OpenRouter, OpenAI, DeepSeek, Anthropic and Google Gemini (native APIs), or any OpenAI-compatible endpoint; no preselected providers.
 - Chats run through a saved pipeline or a single direct model, with per-conversation history, instructions, and execution choice.
 - Text is extracted locally from uploaded PDF, DOCX, TXT, Markdown, and CSV files before sending.
 - Optional outputs: downloadable document, spreadsheet, and archive exports.
@@ -44,7 +44,7 @@ npm run lint
 
 ## Known limitations (alpha)
 
-- **Anthropic and Google APIs are not native** — they work only through an OpenAI-compatible gateway.
+- **Reasoning effort is not sent to native Anthropic or Gemini models**; use an OpenAI-compatible gateway for effort levels there.
 - **PDF text extraction is text-layer only.** Scanned/image PDFs are rejected; there is no OCR. PPTX is not accepted.
 - **All model steps send and receive plain text.** Attachments become part of the prompt text on send.
 - **Cost figures are estimates or provider-reported numbers**, not verified billing; delegated workers do not report per-call usage.
