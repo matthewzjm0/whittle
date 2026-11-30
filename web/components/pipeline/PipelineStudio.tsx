@@ -16,6 +16,7 @@ import { ChatMessageList } from "./ChatMessageList";
 import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
+import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { ArtifactPanel } from "./ArtifactPanel";
 import { RunHistory } from "./RunHistory";
 import { saveArtifact } from "./artifact-state";
@@ -1103,7 +1104,7 @@ export function PipelineStudio() {
     <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
     <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={!!busy}
       onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
-    <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported and generated pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
+    <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
     <fieldset className={s.settingsGroup} aria-label="Background runs">
       <legend>Background runs</legend>
       <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={!!busy}
@@ -1159,6 +1160,7 @@ export function PipelineStudio() {
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
           {(tab === "settings" || tab === "runs") && <p className={s.sidebarHint}>{tab === "runs" ? "Run history is kept by the server, so it is shared by every browser that opens this Whittle server." : "Settings apply to runs in this workspace."}</p>}
           {tab === "pipeline" ? <>
+            {SHOW_PIPELINE_TEMPLATES && <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
             <BlueprintGallery models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onCreate={(pipeline) => {
               if (busy || state.pipelines.length >= 100) return;
@@ -1166,6 +1168,7 @@ export function PipelineStudio() {
               setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, unsaved] }));
               selectPipeline(unsaved);
             }} />
+            </>}
             <div className={s.pipelineLibrary}>
               <div className={s.sectionTitle}>Pipelines <span>{state.pipelines.length}</span></div>
               <div className={s.pipelineSearch}>
