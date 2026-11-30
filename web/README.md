@@ -6,6 +6,8 @@ A local-first, model-neutral pipeline builder and chat workspace for OpenAI-comp
 - Chats run through a saved pipeline or a single direct model, with per-conversation history, instructions, and execution choice.
 - Text is extracted locally from uploaded PDF, DOCX, TXT, Markdown, and CSV files before sending.
 - Optional outputs: downloadable document, spreadsheet, and archive exports.
+- Long or overnight pipeline runs keep going on the server after you close the tab, with server-enforced cost, model-call and time limits, a **Runs** history, and optional completion webhooks.
+- Pipelines export and import as `.whittle.json` files (never with API keys) and run headless from a CLI or a local MCP server.
 
 ![Pipeline editor](./docs/builder.png)
 
@@ -27,6 +29,7 @@ Exported `.whittle.json` pipelines can also run outside the browser: a headless 
 - Workspace data (pipelines, chats, models and model keys) is stored unencrypted per-browser. There is no full workspace backup yet; individual pipelines can be exported and imported as `.whittle.json` files (without API keys). Clearing browser data removes the workspace.
 - This is a single-user local tool, not a hosted multi-user service. Loopback/self-hosted endpoints are disabled by default (`PIPELINE_ALLOW_LOOPBACK=false` in `.env.example`); enable only on a machine you trust, and never expose a loopback-enabled instance to an untrusted network.
 - Requests are same-origin with bounded validation in `lib/pipeline/`; the browser never talks to providers directly.
+- Background runs hold API keys only in server memory while they run. Run history (inputs, outputs, events; never keys or webhook URLs) is saved on the server in `.pipeline-runs` (`PIPELINE_RUNS_DIR`) and is visible to every browser that can open this Whittle server.
 
 See [`PIPELINE.md`](./PIPELINE.md) for the full user guide and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the contributor map.
 
