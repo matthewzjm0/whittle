@@ -30,11 +30,11 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks and pull request ex
 
 [Apache-2.0](./LICENSE). See [`NOTICE`](./NOTICE). Releases up to and including v0.2.0 were published under MIT.
 
-## Claude Code plugin
+## Use Whittle from an AI agent
 
-```
-/plugin marketplace add matthewzjm0/whittle
-/plugin install whittle@whittle
-```
+Pick the setup for the agent you use. Both connect the agent to your pipelines through the same bundled MCP server and teach it with the same `whittle` skill.
 
-Lets Claude list, validate, run, save and share your pipelines through a bundled local MCP server. See [`web/docs/cli-and-mcp.md`](web/docs/cli-and-mcp.md).
+- **Claude Code:** [`integrations/claude-code`](integrations/claude-code). Install with `/plugin marketplace add matthewzjm0/whittle`, then `/plugin install whittle@whittle`.
+- **OpenCode:** [`integrations/opencode`](integrations/opencode). Install with `integrations/opencode/install.sh`; adds the `/whittle` and `/whittle-save` commands.
+
+Either way the agent can find a pipeline by what it does, run it with limits, and save pipelines people share with you. See [`web/docs/cli-and-mcp.md`](web/docs/cli-and-mcp.md).

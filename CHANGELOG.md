@@ -15,7 +15,8 @@
 - **Autosave pipelines** (on by default): edits save after a short pause and when switching. Imported, pasted and generated pipelines stay unsaved for review.
 - **Share codes.** Compact `WHITTLE1.` codes, optionally password-encrypted (`WHITTLE1E.`, AES-256-GCM).
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
-- **Claude Code plugin** (this repo is a marketplace): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
+- **OpenCode integration** (`integrations/opencode`): install script, the `whittle` skill, and `/whittle` and `/whittle-save` commands, using the same bundled MCP server.
+- **Claude Code plugin** (this repo is a marketplace; now in `integrations/claude-code`): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
 - **Native Anthropic and Google Gemini APIs.** Models can use the Anthropic Messages API or the Gemini generateContent API directly (new `api` model field, new presets in Add model), including model discovery and Agent tool calls. The headless CLI reads `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` then `GOOGLE_API_KEY`. Reasoning effort is not sent to these APIs.
 - **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.

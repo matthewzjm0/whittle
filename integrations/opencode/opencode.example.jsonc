@@ -1,0 +1,19 @@
+{
+  // Example: add the "mcp" block below to ~/.config/opencode/opencode.jsonc (global)
+  // or to opencode.jsonc in a project. install.sh does this for you with `opencode mcp add`.
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "whittle": {
+        "type": "local",
+        "command": ["node", "~/.config/opencode/whittle/whittle.cjs", "mcp"],
+        "environment": {
+          // Optional. Defaults to ~/.whittle/pipelines.
+          // "WHITTLE_PIPELINES_DIR": "/path/to/pipelines",
+          // Keys are read from your environment; reference them, never paste them here.
+          "OPENROUTER_API_KEY": "{env:OPENROUTER_API_KEY}"
+        }
+      }
+    }
+  }
+}

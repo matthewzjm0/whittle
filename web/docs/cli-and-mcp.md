@@ -163,7 +163,11 @@ claude mcp add whittle --env WHITTLE_PIPELINES_DIR=/absolute/path/to/pipelines \
 
 Do not commit a config file that contains a real key.
 
-## Claude Code plugin
+## Claude Code and OpenCode
+
+The repository ships two agent integrations that wrap this MCP server: [`integrations/claude-code`](../../integrations/claude-code) (a Claude Code plugin; the repository is its marketplace) and [`integrations/opencode`](../../integrations/opencode) (an install script that adds the server, the skill and `/whittle` commands to OpenCode). Both bundle the same server build, so they never drift apart.
+
+### Claude Code plugin
 
 The repository is also a Claude Code plugin marketplace. The plugin bundles the MCP server (no `npm install` needed, Node.js 20+) and a skill that tells Claude how to use it safely:
 
@@ -172,7 +176,7 @@ The repository is also a Claude Code plugin marketplace. The plugin bundles the 
 /plugin install whittle@whittle
 ```
 
-Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
+Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle for both integrations with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
 
 Pipeline files can also be shared Markdown ("Copy as text") or a plain `WHITTLE1.` share code; both work wherever a `.whittle.json` file does. Encrypted `WHITTLE1E.` codes must be unlocked in the app.
 

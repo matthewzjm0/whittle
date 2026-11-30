@@ -1,6 +1,6 @@
 # Whittle plugin for Claude Code
 
-Lets Claude list, validate, run, stop, save and share your Whittle pipelines through a local MCP server. The server is bundled (`dist/whittle.cjs`), so it only needs Node.js 20 or newer.
+Lets Claude Code list, validate, run, stop, save and share your Whittle pipelines through a local MCP server. The server is bundled (`dist/whittle.cjs`), so it only needs Node.js 20 or newer.
 
 ## Install
 
@@ -13,4 +13,6 @@ Pipelines are read from `~/.whittle/pipelines` (created on first start), or from
 
 ## Rebuild
 
-From `web/`: `npm run plugin:build`, then commit `plugin/dist/whittle.cjs`.
+From `web/`: `npm run plugin:build` (rebuilds the server for both integrations), then commit `integrations/claude-code/dist/whittle.cjs` and `integrations/opencode/dist/whittle.cjs`.
+
+Using OpenCode instead? See [`../opencode`](../opencode).

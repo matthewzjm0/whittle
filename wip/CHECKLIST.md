@@ -11,11 +11,12 @@ Remaining work. Delete this folder once everything is done.
 ## In progress
 - [ ] Server mode on the mini PC (Docker/Proxmox, `whittle serve`, HTTP MCP at /mcp, access token, bundled SearXNG).
 - [ ] Built-in web research tools on model and agent blocks (search provider in Settings).
-- [ ] Claude Code and OpenCode integration folders (split into separate repos later).
+- [x] Claude Code and OpenCode integration folders (`integrations/`); split into separate repos later if wanted.
+- [ ] Try the OpenCode integration on a machine with OpenCode installed (`integrations/opencode/install.sh`).
 - Later: mobile layout, explainer page, README rewrite. Dropped: coding agent block.
 
 ## Then
-- [ ] Rebuild the plugin bundle after engine changes: `cd web && npm run plugin:build`, commit `plugin/dist/whittle.cjs`.
+- [ ] Rebuild the plugin bundle after engine changes: `cd web && npm run plugin:build`, commit both `integrations/*/dist/whittle.cjs`.
 - [ ] Try the plugin locally: `/plugin marketplace add <path to repo>` then `/plugin install whittle@whittle`; ask Claude to save a pipeline from "Copy as text" and run it with limits.
 - [ ] Decide: full workspace backup/restore (download every pipeline, chat and setting in one file, keys excluded).
 - [ ] Decide: icons. Resizing removed the embedded "AI-generated" provenance metadata; restore if you want it kept.
@@ -23,4 +24,4 @@ Remaining work. Delete this folder once everything is done.
 - [ ] When ready: open a PR from `claude/dreamy-mccarthy-ri6lny`, then bump to 0.3.0 (CHANGELOG "Unreleased" is ready).
 
 ## Checks
-From `web/`: `npm run typecheck`, `npm run lint`, `npm run pipeline:test`, `npm run cli:build`, `npm run build`, then browser tests (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/opt/pw-browsers/chromium npx playwright test --trace off` in the cloud container). Revert `web/next-env.d.ts` if `next` rewrites it. From the repo root: `claude plugin validate .` and `claude plugin validate plugin`.
+From `web/`: `npm run typecheck`, `npm run lint`, `npm run pipeline:test`, `npm run cli:build`, `npm run build`, then browser tests (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/opt/pw-browsers/chromium npx playwright test --trace off` in the cloud container). Revert `web/next-env.d.ts` if `next` rewrites it. From the repo root: `claude plugin validate .` and `claude plugin validate integrations/claude-code`.

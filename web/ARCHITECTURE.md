@@ -41,5 +41,6 @@ This is a contributor map, not a product guide. For setup and user-facing behavi
 | Graph editor UI | `PipelineCanvas.tsx` and its neighboring inspector/dialog components |
 | Run metrics (client-side last-run summary) | `run-stats.ts`, `useRunStats.ts`, related self-tests |
 | Background runs, budgets, run history | `lib/pipeline/jobs.ts`, `lib/pipeline/checkpoint.ts`, `lib/pipeline/budget.ts`, `background-run.ts`, `run-request.ts`, `RunHistory.tsx`, `jobs-selftest.ts`, `resume-selftest.ts`, `budget-selftest.ts`, `tests/browser/background-run.spec.ts` |
+| Agent integrations (Claude Code, OpenCode) | `integrations/claude-code`, `integrations/opencode`; both bundle the server from `npm run plugin:build` |
 | Headless CLI and MCP server | `cli/`, `docs/cli-and-mcp.md`, `cli-selftest.ts`, `mcp-selftest.ts` |
 | Download formats and artifact rendering | `file-export/`, `OutputExports.tsx`, export self-tests |

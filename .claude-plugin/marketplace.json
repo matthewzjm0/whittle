@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "whittle",
-      "source": "./plugin",
+      "source": "./integrations/claude-code",
       "description": "Run, save and share Whittle LLM pipelines from Claude Code through a local MCP server."
     }
   ]
