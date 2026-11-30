@@ -64,3 +64,13 @@ test("an encrypted share code imports only with its password", async ({ page, co
   await page.getByRole("button", { name: "Import pasted pipeline" }).click();
   await expect(page.getByText("Untitled pipeline (imported) (unsaved)").first()).toBeVisible();
 });
+
+test("a pipeline can be published for agents, and republishing asks before replacing", async ({ page }) => {
+  await page.goto("/builder?tab=pipeline");
+  await page.getByRole("textbox", { name: "Pipeline name" }).fill(`Agent pipeline ${Date.now()}`);
+  await page.getByRole("button", { name: "Publish to agents" }).click();
+  await expect(page.getByText(/Published "Agent pipeline \d+" for agents/).first()).toBeVisible();
+  page.once("dialog", (dialog) => { expect(dialog.message()).toContain("already published"); void dialog.accept(); });
+  await page.getByRole("button", { name: "Publish to agents" }).click();
+  await expect(page.getByText(/Published "Agent pipeline \d+" for agents/).first()).toBeVisible();
+});

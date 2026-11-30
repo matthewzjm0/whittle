@@ -487,6 +487,35 @@ export function PipelineStudio() {
     }
   }
 
+  /**
+   * Publishes the pipeline to the server's library, the folder agents reach through the MCP endpoint.
+   * It is a snapshot: publish again after editing. Asks before replacing a published pipeline of the same name.
+   */
+  async function publishToAgents() {
+    if (!activePipeline || busy) return;
+    let content: string;
+    try { content = pipelineFileText(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Unable to publish this pipeline."); return; }
+    const name = state.pipelineName.trim() || "Untitled pipeline";
+    const send = async (overwrite: boolean) => {
+      const response = await fetch("/api/pipeline", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "library-save", content, ...(overwrite ? { overwrite: true } : {}) }) });
+      const data = await response.json().catch(() => ({})) as { error?: string; file?: string };
+      return { ok: response.ok, data };
+    };
+    try {
+      let result = await send(false);
+      if (!result.ok && /already exists/.test(result.data.error ?? "")) {
+        if (!window.confirm(`A pipeline named "${name}" is already published for agents. Replace it with this version?`)) return;
+        result = await send(true);
+      }
+      if (!result.ok) { setError(result.data.error ?? "Publishing failed."); return; }
+      setError("");
+      setStatus(`Published "${name}" for agents (${result.data.file}). Agents connected to this server's MCP can now find and run it. Publish again after editing; API keys are not included.`);
+    } catch {
+      setError("The server could not be reached.");
+    }
+  }
+
   /** Copies a compact share code; with a password it is encrypted (AES-GCM) so only people with the password can open it. */
   async function copyShareCode() {
     if (!activePipeline) return;
@@ -1141,6 +1170,7 @@ export function PipelineStudio() {
               {listedPipelines.length === 0 && <p className={s.emptyNote}>{starredOnly && !pipelineQuery ? "No starred pipelines yet. Click a star to keep a pipeline at the top." : "No pipelines match this search."}</p>}</div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button><button disabled={!!busy || generatingPipeline || !ready} aria-expanded={shareOpen} onClick={() => setShareOpen((open) => !open)} title="Copy a compact share code, optionally password-encrypted">Share code</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void publishToAgents()} title="Save this pipeline into the server's library so agents (Claude Code, OpenCode, others) can find and run it through MCP">Publish to agents</button></div>
               {shareOpen && <div className={s.pastePanel}>
                 <input type="password" aria-label="Share code password" placeholder="Optional password (6+ characters) to encrypt" value={sharePassword} onChange={(e) => setSharePassword(e.target.value)} autoComplete="new-password" />
                 <div className={s.pipelineListActions}><button disabled={!!busy || (sharePassword.length > 0 && sharePassword.length < 6)} onClick={() => void copyShareCode()}>{sharePassword ? "Copy encrypted code" : "Copy share code"}</button><button onClick={() => { setShareOpen(false); setSharePassword(""); }}>Cancel</button></div>

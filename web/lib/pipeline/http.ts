@@ -42,6 +42,32 @@ export function runManager(): RunManager {
   return holder[RUN_MANAGER_KEY]!;
 }
 
+const LIBRARY_MODES = new Set(["library-save", "library-list"]);
+
+/**
+ * The server's pipeline library: the folder the network MCP endpoint reads, so agents can find pipelines that
+ * were published from the web app. Loaded lazily because it pulls in the MCP handlers.
+ */
+async function handleLibraryRequest(body: Record<string, unknown>): Promise<{ status: number; data: unknown }> {
+  const { agentHub } = await import("../server/hub");
+  const { McpToolError } = await import("../../cli/mcp/handlers");
+  try {
+    const hub = await agentHub();
+    if (body.mode === "library-list") {
+      if (Object.keys(body).some((key) => key !== "mode")) throw new PipelineError("request");
+      return { status: 200, data: await hub.handlers.listPipelines() };
+    }
+    if (Object.keys(body).some((key) => !["mode", "content", "overwrite"].includes(key))
+      || typeof body.content !== "string" || (body.overwrite !== undefined && typeof body.overwrite !== "boolean")) throw new PipelineError("request");
+    return { status: 200, data: await hub.handlers.savePipeline({ content: body.content, ...(body.overwrite ? { overwrite: true } : {}) }) };
+  } catch (error) {
+    // Library errors are written for people (file exists, invalid pipeline); anything else stays generic.
+    if (error instanceof McpToolError) return { status: 400, data: { error: error.message } };
+    if (error instanceof PipelineError) return { status: error.status, data: { error: error.message } };
+    return { status: 503, data: { error: "The server's pipeline library is not available." } };
+  }
+}
+
 const RUN_MODES = new Set(["run-start", "run-status", "run-list", "run-stop", "run-delete", "run-resume"]);
 
 /** Background-run API: start, resume, poll, list, stop and delete runs that outlive the request. */
@@ -147,6 +173,10 @@ export async function handlePipelineRequest(
     validateSameOrigin(request);
     checkAbort(request.signal);
     const raw = await readBody(request);
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && LIBRARY_MODES.has((raw as { mode?: unknown }).mode as string)) {
+      const result = await handleLibraryRequest(raw as Record<string, unknown>);
+      return Response.json(result.data, { status: result.status, headers });
+    }
     if (raw && typeof raw === "object" && !Array.isArray(raw) && RUN_MODES.has((raw as { mode?: unknown }).mode as string)) {
       return Response.json(await handleRunRequest(raw as Record<string, unknown>, runs()), { headers });
     }

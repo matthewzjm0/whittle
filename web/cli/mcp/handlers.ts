@@ -70,6 +70,11 @@ export type McpContext = {
   config: McpConfig;
   /** Only called when config.agentTools is true. */
   agentTools?: () => Promise<AgentTools | undefined>;
+  /**
+   * Run manager to use. The network endpoint passes the web app's manager so agent-started runs share its
+   * persisted history (Runs tab) and concurrency limit; the stdio server keeps its own in-memory one.
+   */
+  manager?: RunManager;
   now?: () => number;
 };
 
@@ -101,7 +106,7 @@ function clip(text: string | undefined, max: number): string | undefined {
 export function createMcpHandlers(context: McpContext) {
   const now = context.now ?? Date.now;
   let tools: Promise<AgentTools | undefined> | undefined;
-  const manager = new RunManager({
+  const manager = context.manager ?? new RunManager({
     dir: null,
     complete: () => context.complete,
     customHttp: context.customHttp,
@@ -123,7 +128,7 @@ export function createMcpHandlers(context: McpContext) {
   /** Resolves a file name inside the folder, refusing symlinks or paths that lead outside it. */
   async function resolveFile(rootReal: string, fileName: string): Promise<string | undefined> {
     let real: string;
-    try { real = await fs.realpath(path.join(rootReal, fileName)); }
+    try { real = await fs.realpath(path.join(/*turbopackIgnore: true*/ rootReal, fileName)); }
     catch { return undefined; }
     if (!inside(rootReal, real)) throw new McpToolError(`"${fileName}" resolves outside the pipelines folder.`);
     return real;
@@ -354,7 +359,7 @@ export function createMcpHandlers(context: McpContext) {
     const fileName = pipelineFileName(requested);
     if (!safeFileName(fileName)) throw new McpToolError("file_name must be a plain file name.");
     const rootReal = await root();
-    const target = path.join(rootReal, fileName);
+    const target = path.join(/*turbopackIgnore: true*/ rootReal, fileName);
     const existing = await fs.lstat(target).catch(() => undefined);
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new McpToolError(`"${fileName}" exists and is not a regular file.`);
     if (existing && args.overwrite !== true) throw new McpToolError(`"${fileName}" already exists. Pass overwrite: true to replace it, or choose another file_name.`);

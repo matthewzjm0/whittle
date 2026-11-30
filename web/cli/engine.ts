@@ -121,7 +121,7 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
 
 /** Builds agent file tools confined to one folder, creating it if needed. */
 export async function createAgentTools(root: string): Promise<AgentTools> {
-  const absolute = path.resolve(root);
+  const absolute = path.resolve(/*turbopackIgnore: true*/ root);
   try {
     await fs.mkdir(absolute, { recursive: true });
     return await createWorkspaceTools({ root: absolute });
