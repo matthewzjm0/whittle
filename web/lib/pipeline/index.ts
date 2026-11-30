@@ -12,5 +12,7 @@ export { defaultGraph, runPipeline, renderTemplate } from "./runner";
 export { AUTO_STRATEGIES, AUTO_STRATEGY_LABELS, formatTokenCost, isDelegationAuto, modelTokenCost, resolveAutoModel, resolveDelegatedModels } from "./delegation";
 export { reachableModelCalls, reachableNodes } from "./reach";
 export { estimateRunCost, formatEstimate } from "./estimate";
+export { BUDGET_LIMITS, callCost, validateRunBudget, withRunBudget } from "./budget";
+export type { BudgetSpend, BudgetedRun, RunBudget } from "./budget";
 export type { ModelCall } from "./reach";
 export type { RunEstimate } from "./estimate";

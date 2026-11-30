@@ -73,6 +73,10 @@ const errors = {
   agentProvider: [502, "Agent tools are not available on this server."],
   timeout: [504, "Model request timed out."],
   cancelled: [499, "Request cancelled."],
+  budgetCost: [402, "Run stopped: it reached its cost limit."],
+  budgetUnknownCost: [402, "Run stopped: a cost limit is set but this model reports no cost and has no per-token prices configured."],
+  budgetCalls: [429, "Run stopped: it reached its model-call limit."],
+  budgetTime: [408, "Run stopped: it reached its time limit."],
   origin: [403, "A same-origin POST request is required."],
   media: [415, "Content-Type must be application/json."],
 } as const;
