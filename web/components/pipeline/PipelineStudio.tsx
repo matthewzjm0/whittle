@@ -12,7 +12,6 @@ import type { PipelineNodeStatus } from "./PipelineCanvas";
 import { useRunStats } from "./useRunStats";
 import { RunSummary } from "./RunSummary";
 import { BlueprintGallery } from "./BlueprintGallery";
-import { RunGoalsControls } from "./RunGoalsControls";
 import { ChatMessageList } from "./ChatMessageList";
 import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
@@ -889,7 +888,7 @@ export function PipelineStudio() {
         </nav>
         <div className={s.headerActions}>
           <span className={s.localBadge}>LOCAL WORKSPACE</span>
-          <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : tab === "settings" ? "Settings" : "Inspector"}</button>
+          {(tab === "chat" || tab === "pipeline") && <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : "Inspector"}</button>}
           <button className={s.primaryButton} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
         </div>
       </header>
@@ -972,10 +971,11 @@ export function PipelineStudio() {
             <div className={s.pageToolbar}>
               <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
             </div>
-            <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPanel}`} aria-label="Global run settings">
-              {settingsFields}
-            </fieldset>
-            <div className={s.settingsPanel}><RunGoalsControls value={runMetrics.goals} onChange={runMetrics.setGoals} disabled={!!busy || !ready} /></div>
+            <div className={s.settingsScroll}>
+              <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPage}`} aria-label="Global run settings">
+                {settingsFields}
+              </fieldset>
+            </div>
           </> : tab === "pipeline" ? <>
             <div className={s.pageToolbar}>
               {monitorChatPipeline
@@ -1051,10 +1051,10 @@ export function PipelineStudio() {
           {error && <div className={s.error} role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}>&times;</button></div>}
         </main>
 
-        {inspectorOpen && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
+        {inspectorOpen && (tab === "chat" || tab === "pipeline") && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
-            {tab === "settings" || tab === "runs" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
+            {tab === "pipeline" ? <>
               {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
                 <span className={s.eyebrow}>{selectedNode.type === "delegated" ? "MODEL" : selectedNode.type.toUpperCase()} BLOCK</span>
                 <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>

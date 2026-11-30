@@ -114,6 +114,8 @@
 .inspector { width: 320px; flex: none; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .inspectorBody { padding: 5px 20px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
 .fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.settingsScroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 24px 48px; }
+.settingsPage { max-width: 720px; }
 .settingsGroup { border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin: 0; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .settingsGroup legend { padding: 0 6px; font-size: 12px; font-weight: 600; color: var(--text); }
 .checkboxField { display: flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 550; color: #b9b9c0; cursor: pointer; }

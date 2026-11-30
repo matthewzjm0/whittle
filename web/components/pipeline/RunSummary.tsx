@@ -1,7 +1,6 @@
 import { formatCost, formatDuration, summarizeRun } from "./run-stats";
 import type { RunStats } from "./run-stats";
 import { downloadRunStatsCsv } from "./run-stats-csv";
-import { GoalResult } from "./RunGoalsControls";
 import s from "./run-summary.module.css";
 
 export function RunSummary({ run }: { run?: RunStats }) {
@@ -9,7 +8,7 @@ export function RunSummary({ run }: { run?: RunStats }) {
   const summary = summarizeRun(run);
   return <section className={s.panel} aria-label="Last run summary">
     <details>
-      <summary><strong>Last run: {run.name} ({run.status})</strong><span>Time: {formatDuration(summary.durationMs)}</span><span>Cost: {formatCost(summary.cost)}</span><span>Model calls: {summary.modelCalls ?? "Unknown"}</span><GoalResult run={run} /></summary>
+      <summary><strong>Last run: {run.name} ({run.status})</strong><span>Time: {formatDuration(summary.durationMs)}</span><span>Cost: {formatCost(summary.cost)}</span><span>Model calls: {summary.modelCalls ?? "Unknown"}</span></summary>
       <p>Client-observed elapsed time, including network buffering. Repeated block executions are combined. Delegated call counts are not reported. Failed/stopped runs are partial; unreported billing may still apply.</p>
       <button type="button" className={s.exportButton} onClick={() => downloadRunStatsCsv(run)}>Export stats CSV</button><small> Numeric rows match the numbered blocks below. Blank cells mean Unknown; no prompts or outputs are included.</small>
       <div className={s.tableScroll}><table>

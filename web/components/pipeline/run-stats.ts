@@ -1,5 +1,4 @@
 import type { CustomBlockDefinition, PipelineEvent, PipelineNode, TokenUsage } from "../../lib/pipeline/types";
-import type { RunGoals } from "./run-goals";
 
 export type RunStatus = "running" | "complete" | "failed" | "stopped";
 export type RunStats = {
@@ -9,7 +8,6 @@ export type RunStats = {
   endedAt?: number;
   status: RunStatus;
   usage?: TokenUsage;
-  goals?: RunGoals;
   nodes: Array<{ id: string; label: string; calls: "local" | "model" | "delegated" }>;
   executions: Array<{ nodeId: string; startedAt: number; endedAt?: number; status: RunStatus; usage?: TokenUsage }>;
 };
