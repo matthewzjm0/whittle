@@ -8,6 +8,12 @@ Work in progress saved when the last session stopped. The three patches are UNFI
 - [ ] **Resume interrupted runs** (`wip/resume-runs.patch`): new `lib/pipeline/checkpoint.ts`, runner `onCheckpoint`/`resumeFrom`, RunManager `resume`, budget initial spend. Finish: `run-resume` API mode, client auto-resume in `resumePendingRun` and a Resume button in the Runs tab, tests (resume equivalence, tampered snapshot, restart simulation), docs.
 - Apply with `git apply --3way wip/<name>.patch`, then run every check below.
 
+## New feature: Coding agent block (after the three above)
+- [ ] One "Coding agent" custom block with a backend setting: **Claude Code** (`claude -p`, can call skills such as `/code-review`, `/security-review`) or **OpenCode** (`opencode run`, any provider/model). Verify each CLI's current non-interactive flags and JSON output first.
+- [ ] Shared behaviour: project folder (agent workspace), prompt, time and turn limits, counts toward run model-call limits, ends with a fixed JSON verdict (e.g. `{"important": 0, "findings": [...]}`) so Check blocks can branch on it.
+- [ ] Safety: off unless `PIPELINE_ALLOW_CODING_AGENTS=true` (it edits files and runs commands; not a sandbox); locked to one folder; work on a branch/worktree and end with a diff, never auto-commit; detect installed agents and fail clearly when missing; confirm Anthropic terms for automated subscription use.
+- [ ] Starter blueprint "Review and fix until clean": agent review → Check important = 0 → (fail) agent fix → loop, max 3 retries.
+
 ## Then
 - [ ] Rebuild the plugin bundle after engine changes: `cd web && npm run plugin:build`, commit `plugin/dist/whittle.cjs`.
 - [ ] Try the plugin locally: `/plugin marketplace add <path to repo>` then `/plugin install whittle@whittle`; ask Claude to save a pipeline from "Copy as text" and run it with limits.
