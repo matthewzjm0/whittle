@@ -33,7 +33,8 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
+import { chatContext, formatPipelineChatInput, isPipelineSaved, newChatMessage, newConversation } from "./studio-state";
+import { useStudioPersistence } from "./useStudioPersistence";
 import { fitChatContext } from "./fit-chat-context";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
@@ -45,8 +46,6 @@ import s from "./studio.module.css";
 
 export function PipelineStudio() {
   const runMetrics = useRunStats();
-  const [state, setState] = useState(initialState);
-  const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<"pipeline" | "chat" | "runs" | "settings">("chat");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -83,79 +82,20 @@ export function PipelineStudio() {
   const [starredOnly, setStarredOnly] = useState(false);
   /** Set by user edits to the active pipeline; autosave only saves what the user changed, never fresh imports. */
   const userEditRef = useRef(false);
+  const { state, setState, ready, stateRef } = useStudioPersistence({ setStatus, busy: !!busy, userEditRef });
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
-  const unparsedStorageRef = useRef<string | null>(null);
   const undoRef = useRef<PipelineGraph[]>([]);
   const undoCoalesceRef = useRef(false);
-  const stateRef = useRef(state);
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savedStorageRef = useRef<string | null>(null);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      unparsedStorageRef.current = raw;
-      // Browser persistence is loaded after hydration, never during server rendering.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (raw) setState(restoreState(raw));
-      unparsedStorageRef.current = null;
-    } catch { setStatus("Saved workspace could not be loaded and was left untouched. Browser storage may need manual recovery."); }
-    setReady(true);
     // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
     const requested = new URLSearchParams(window.location.search).get("tab");
+    // The URL is only readable after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (requested === "pipeline" || requested === "chat" || requested === "runs" || requested === "settings") setTab(requested);
     return () => requestRef.current?.abort();
   }, []);
-
-  const persist = useEffectEvent(() => {
-    if (!ready || unparsedStorageRef.current !== null) return;
-    const serialized = serializeState(stateRef.current);
-    if (serialized === savedStorageRef.current) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, serialized);
-      savedStorageRef.current = serialized;
-    } catch {
-      setStatus("Browser storage is full or unavailable. Recent workspace changes may not be saved.");
-    }
-  });
-
-  // Debounced writes: dragging a block or typing a name no longer serializes the workspace per event.
-  useEffect(() => {
-    stateRef.current = state;
-    if (!ready || unparsedStorageRef.current !== null) return;
-    persistTimerRef.current = setTimeout(() => { persistTimerRef.current = null; persist(); }, 400);
-    return () => {
-      if (persistTimerRef.current !== null) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null; }
-    };
-  }, [ready, state]);
-
-  // The pending debounce is flushed when the tab closes, hides, or the editor unmounts.
-  useEffect(() => {
-    const flush = () => {
-      if (persistTimerRef.current !== null) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null; }
-      persist();
-    };
-    const onVisibilityChange = () => { if (document.visibilityState === "hidden") flush(); };
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      flush();
-    };
-  }, []);
-
-  // Autosave: shortly after the user edits the active pipeline, save it. Imports and generated drafts stay
-  // unsaved until edited or saved by hand, so their HTTP blocks are reviewed before Chat can run them.
-  useEffect(() => {
-    if (!ready || !state.autosavePipelines || busy || !userEditRef.current) return;
-    const timer = setTimeout(() => {
-      userEditRef.current = false;
-      setState(saveActivePipeline);
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [ready, busy, state.autosavePipelines, state.graph, state.pipelineName, state.input, state.activePipelineId]);
 
   const conversation = state.conversations.find((c) => c.id === state.activeConversationId);
   useEffect(() => { attachmentConversationRef.current = conversation?.id ?? null; }, [conversation?.id]);
