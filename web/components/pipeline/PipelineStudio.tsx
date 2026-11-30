@@ -25,7 +25,7 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY, MAX_OPEN_PIPELINES } from "./studio-state";
+import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY, MAX_OPEN_PIPELINES, PIPELINE_TEXT_LIMITS } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
@@ -86,7 +86,7 @@ function withTabs(open: string[], add: string[]): string[] {
 /** Text a pipeline can be found by: its name, block names, instructions and the custom blocks it uses. */
 function pipelineSearchText(pipeline: SavedPipeline, customBlocks: CustomBlockDefinition[]): string {
   const blockNames = pipeline.graph.nodes.flatMap((node) => node.customBlockId ? [customBlocks.find((block) => block.id === node.customBlockId)?.name ?? ""] : []);
-  return [pipeline.name, ...pipeline.graph.nodes.flatMap((node) => [node.label, node.prompt ?? "", node.value ?? "", node.variable ?? ""]), ...blockNames].join("\n").toLowerCase();
+  return [pipeline.name, pipeline.description ?? "", ...pipeline.graph.nodes.flatMap((node) => [node.label, node.prompt ?? "", node.value ?? "", node.variable ?? ""]), ...blockNames].join("\n").toLowerCase();
 }
 
 /** Marks the active pipeline saved with the editor's current graph, name and input. */
@@ -435,6 +435,17 @@ export function PipelineStudio() {
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
   }
 
+  /** Description and example input are metadata: they never change how a pipeline runs, so editing them keeps its saved state. */
+  function updatePipelineDetails(patch: { description?: string; exampleInput?: string }) {
+    setState((prev) => ({ ...prev, pipelines: prev.pipelines.map((pipeline) => {
+      if (pipeline.id !== prev.activePipelineId) return pipeline;
+      const next: SavedPipeline = { ...pipeline, ...patch };
+      if (!next.description?.trim()) delete next.description;
+      if (!next.exampleInput?.trim()) delete next.exampleInput;
+      return next;
+    }) }));
+  }
+
   function toggleStar(id: string) {
     setState((prev) => ({ ...prev, pipelines: prev.pipelines.map((pipeline) => pipeline.id === id ? { ...pipeline, starred: !pipeline.starred } : pipeline) }));
   }
@@ -464,7 +475,7 @@ export function PipelineStudio() {
 
   function pipelineFileText(): string {
     const secrets = [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : []);
-    return createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph }, state.models, state.customBlocks, secrets);
+    return createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph, description: activePipeline?.description, exampleInput: activePipeline?.exampleInput }, state.models, state.customBlocks, secrets);
   }
 
   /** Copies a readable Markdown version (steps, wiring, models, plus the importable data block) to share as text. */
@@ -510,7 +521,7 @@ export function PipelineStudio() {
       }
       if (!result.ok) { setError(result.data.error ?? "Publishing failed."); return; }
       setError("");
-      setStatus(`Published "${name}" for agents (${result.data.file}). Agents connected to this server's MCP can now find and run it. Publish again after editing; API keys are not included.`);
+      setStatus(`Published "${name}" for agents (${result.data.file}). Agents connected to this server's MCP can now find and run it. Publish again after editing; API keys are not included.${activePipeline.description ? "" : " Tip: add a description (Inspector, with no block selected) so agents know when to use it."}`);
     } catch {
       setError("The server could not be reached.");
     }
@@ -1163,7 +1174,7 @@ export function PipelineStudio() {
               </div>
               <div className={s.savedPipelineList}>{listedPipelines.map((pipeline) => <div key={pipeline.id} className={s.savedPipelineRow}>
                 <button className={`${s.savedPipeline} ${pipeline.id === (monitorChatPipeline?.id ?? state.activePipelineId) ? s.savedPipelineActive : ""}`} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)}>
-                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
+                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.description || `${pipeline.graph.nodes.filter((node) => node.type === "model").length} model · ${pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom · ${pipeline.graph.nodes.length} blocks`}</small>
                 </button>
                 <button type="button" className={`${s.starButton} ${pipeline.starred ? s.starred : ""}`} aria-pressed={!!pipeline.starred} aria-label={`${pipeline.starred ? "Unstar" : "Star"} ${pipeline.name || "Untitled pipeline"}`} onClick={() => toggleStar(pipeline.id)}>{pipeline.starred ? "\u2605" : "\u2606"}</button>
               </div>)}
@@ -1249,7 +1260,7 @@ export function PipelineStudio() {
           </> : tab === "pipeline" ? <>
             {!monitorChatPipeline && <div className={s.pipelineTabs} role="tablist" aria-label="Open pipelines">
               {openTabs.map((pipeline) => <div key={pipeline.id} className={`${s.pipelineTab} ${pipeline.id === state.activePipelineId ? s.pipelineTabActive : ""}`}>
-                <button role="tab" aria-selected={pipeline.id === state.activePipelineId} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)} title={pipeline.name || "Untitled pipeline"}>
+                <button role="tab" aria-selected={pipeline.id === state.activePipelineId} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)} title={pipeline.description ? `${pipeline.name || "Untitled pipeline"}: ${pipeline.description}` : pipeline.name || "Untitled pipeline"}>
                   {pipeline.starred && <span className={s.tabStar} aria-hidden="true">{"\u2605"}</span>}
                   <span className={s.tabName}>{pipeline.name || "Untitled pipeline"}</span>
                   {!isPipelineSaved(pipeline) && <span className={s.tabDirty} aria-label="unsaved">{"\u25cf"}</span>}
@@ -1260,7 +1271,8 @@ export function PipelineStudio() {
             <div className={s.pageToolbar}>
               {monitorChatPipeline
                 ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorChatPipeline.name}</h1></div>
-                : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={!!busy} onChange={(e) => updatePipelineName(e.target.value)} /></div>}
+                : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={!!busy} onChange={(e) => updatePipelineName(e.target.value)} />
+                  <button type="button" className={s.pipelineDescription} onClick={() => { setSelectedId(null); setInspectorOpen(true); }} title="Edit the description and example input">{activePipeline?.description || "Add a description so agents know when to use this pipeline"}</button></div>}
               <div className={s.toolbarActions}>
                 <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !canUndo} onClick={undoGraph} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
                 <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} title="Replace this pipeline's blocks with an empty Start-to-Output graph" onClick={() => { if (window.confirm("Reset this pipeline to an empty Start-to-Output graph? Models and conversations will be kept.")) { changeGraph(defaultGraph()); setSelectedId(null); } }}>Reset</button>
@@ -1477,7 +1489,16 @@ export function PipelineStudio() {
                 {selectedNode.type === "start" && <p className={s.emptyNote}>The pipeline input enters here. Connect this block to a model or another block to begin.</p>}
                 {["model", "agent", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>. Blocks with saved output names store their output in those variables automatically.</p>}
                 <button className={s.dangerButton} onClick={() => { changeGraph({ nodes: state.graph.nodes.filter((n) => n.id !== selectedId), edges: state.graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId) }); setSelectedId(null); }}>Delete block</button>
-              </fieldset> : <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>}
+              </fieldset> : <fieldset disabled={!!busy} className={s.fieldset} aria-label="Pipeline details">
+                <span className={s.eyebrow}>PIPELINE DETAILS</span>
+                <Field label="Description" hint="One or two sentences on what this pipeline does and when to use it. Agents read this to choose a pipeline, and search uses it.">
+                  <textarea rows={3} maxLength={PIPELINE_TEXT_LIMITS.description} placeholder="e.g. Turns a topic or outline into a 10-slide presentation (PPTX)." value={activePipeline?.description ?? ""} onChange={(e) => updatePipelineDetails({ description: e.target.value })} />
+                </Field>
+                <Field label="Example input" hint="A typical input. Agents shape their input like this; people see what to send.">
+                  <textarea rows={4} maxLength={PIPELINE_TEXT_LIMITS.exampleInput} placeholder="e.g. Q3 results for the sales team: revenue up 12%, two new regions, hiring plan." value={activePipeline?.exampleInput ?? ""} onChange={(e) => updatePipelineDetails({ exampleInput: e.target.value })} />
+                </Field>
+                <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>
+              </fieldset>}
               {selectedWorkerInputs.length > 0 && <section className={s.workerInputs} aria-label="Worker input">
                 <div className={s.sectionTitle}>Worker input <span>{busy === "chat" ? "LIVE" : "LAST RUN"}</span></div>
                 <small>Last {WORKER_INPUT_HISTORY} requests per worker, kept in page memory for this run. Inputs can contain private conversation text.</small>

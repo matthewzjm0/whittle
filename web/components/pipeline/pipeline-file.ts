@@ -3,7 +3,7 @@ import { validateCustomBlocks, validateModels } from "../../lib/pipeline/validat
 import type { CustomBlockDefinition, PipelineEdge, PipelineGraph, PipelineNode, StudioModel } from "../../lib/pipeline";
 import { checkSecrets } from "./file-export/safety";
 import { FileExportError } from "./file-export/model";
-import { isValidSavedGraph } from "./studio-state";
+import { isValidSavedGraph, PIPELINE_TEXT_LIMITS } from "./studio-state";
 import { findShareCode, PipelinePackError, unpackPipeline } from "./pipeline-pack";
 import type { SavedPipeline } from "./studio-state";
 
@@ -22,7 +22,7 @@ type PublicCustomBlock = Omit<CustomBlockDefinition, "apiKey">;
 export type PipelineFile = {
   format: typeof PIPELINE_FILE_FORMAT;
   version: typeof PIPELINE_FILE_VERSION;
-  pipeline: { name: string; input: string; graph: PipelineGraph };
+  pipeline: { name: string; input: string; graph: PipelineGraph; description?: string; exampleInput?: string };
   models: PublicModel[];
   customBlocks: PublicCustomBlock[];
 };
@@ -56,7 +56,7 @@ function publicBlock({ id, name, action }: CustomBlockDefinition): PublicCustomB
 
 /** Serializes one pipeline with only the models and custom blocks it uses. Blocks export if it looks like it holds a credential. */
 export function createPipelineFile(
-  pipeline: { name: string; input: string; graph: PipelineGraph },
+  pipeline: { name: string; input: string; graph: PipelineGraph; description?: string; exampleInput?: string },
   models: StudioModel[],
   customBlocks: CustomBlockDefinition[],
   secrets: readonly string[] = [],
@@ -70,7 +70,11 @@ export function createPipelineFile(
   const file: PipelineFile = {
     format: PIPELINE_FILE_FORMAT,
     version: PIPELINE_FILE_VERSION,
-    pipeline: { name: pipeline.name.trim() || "Untitled pipeline", input: pipeline.input, graph: pipeline.graph },
+    pipeline: {
+      name: pipeline.name.trim() || "Untitled pipeline", input: pipeline.input, graph: pipeline.graph,
+      ...(pipeline.description?.trim() ? { description: pipeline.description.trim().slice(0, PIPELINE_TEXT_LIMITS.description) } : {}),
+      ...(pipeline.exampleInput?.trim() ? { exampleInput: pipeline.exampleInput.trim().slice(0, PIPELINE_TEXT_LIMITS.exampleInput) } : {}),
+    },
     models: models.filter((model) => modelIds.has(model.id)).map(publicModel),
     customBlocks: blocks.map(publicBlock),
   };
@@ -161,8 +165,10 @@ export function createPipelineMarkdown(fileText: string): string {
   return [
     `# Whittle pipeline: ${file.pipeline.name}`,
     "",
+    ...(file.pipeline.description ? [file.pipeline.description, ""] : []),
     "Shared from Whittle. To use it, open Whittle → Pipelines → **Paste pipeline** and paste this whole text, or import the file. API keys are not included; add your own for the models below.",
     "",
+    ...(file.pipeline.exampleInput ? ["## Example input", "", quote(file.pipeline.exampleInput, 2000).replace(/^   > /gm, "> "), ""] : []),
     "## Steps",
     "",
     ...steps,
@@ -242,6 +248,8 @@ export type ParsedPipelineFile = {
   models: StudioModel[];
   /** Custom blocks from the file, always without API keys. */
   customBlocks: CustomBlockDefinition[];
+  description?: string;
+  exampleInput?: string;
 };
 
 /**
@@ -258,7 +266,9 @@ export function parsePipelineFile(text: string): ParsedPipelineFile {
   if (parsed.version !== PIPELINE_FILE_VERSION) throw new PipelineFileError(`Unsupported pipeline file version: ${String(parsed.version)}.`);
   const { pipeline } = parsed;
   if (!record(pipeline) || typeof pipeline.name !== "string" || pipeline.name.length > 100
-    || typeof pipeline.input !== "string" || pipeline.input.length > LIMITS.inputChars || !record(pipeline.graph)) {
+    || typeof pipeline.input !== "string" || pipeline.input.length > LIMITS.inputChars || !record(pipeline.graph)
+    || (pipeline.description !== undefined && !(typeof pipeline.description === "string" && pipeline.description.length <= PIPELINE_TEXT_LIMITS.description))
+    || (pipeline.exampleInput !== undefined && !(typeof pipeline.exampleInput === "string" && pipeline.exampleInput.length <= PIPELINE_TEXT_LIMITS.exampleInput))) {
     throw new PipelineFileError("The pipeline in this file is malformed.");
   }
   if (!Array.isArray(parsed.models) || !Array.isArray(parsed.customBlocks)) throw new PipelineFileError("The pipeline file is missing its models or custom blocks.");
@@ -284,7 +294,11 @@ export function parsePipelineFile(text: string): ParsedPipelineFile {
   if (graph.nodes.some((node) => nodeModelIds(node).some((id) => !fileModelIds.has(id)) || (node.customBlockId !== undefined && !fileBlockIds.has(node.customBlockId)))) {
     throw new PipelineFileError("The pipeline refers to a model or custom block that the file does not include.");
   }
-  return { name: pipeline.name, input: pipeline.input, graph, models: fileModels, customBlocks: fileBlocks };
+  return {
+    name: pipeline.name, input: pipeline.input, graph, models: fileModels, customBlocks: fileBlocks,
+    ...(typeof pipeline.description === "string" && pipeline.description.trim() ? { description: pipeline.description.trim() } : {}),
+    ...(typeof pipeline.exampleInput === "string" && pipeline.exampleInput.trim() ? { exampleInput: pipeline.exampleInput.trim() } : {}),
+  };
 }
 
 /**
@@ -298,7 +312,8 @@ export function importPipelineFile(
 ): PipelineImport {
   if (text.length > PIPELINE_FILE_MAX_CHARS) throw new PipelineFileError("Pipeline file is larger than 2 MiB.");
   if (workspace.pipelines.length >= 100) throw new PipelineFileError("You can save up to 100 pipelines. Delete one before importing.");
-  const { name: fileName, input: fileInput, graph, models: fileModels, customBlocks: fileBlocks } = parsePipelineFile(text);
+  const parsed = parsePipelineFile(text);
+  const { name: fileName, input: fileInput, graph, models: fileModels, customBlocks: fileBlocks } = parsed;
 
   const models = [...workspace.models];
   const modelMap = new Map<string, string>();
@@ -348,7 +363,7 @@ export function importPipelineFile(
   const baseName = fileName.trim() || "Imported pipeline";
   const name = (workspace.pipelines.some((existing) => existing.name === baseName) ? `${baseName} (imported)` : baseName).slice(0, 100);
   return {
-    pipeline: { id: crypto.randomUUID(), name, graph: remapped, input: fileInput, saved: false },
+    pipeline: { id: crypto.randomUUID(), name, graph: remapped, input: fileInput, saved: false, ...(parsed.description ? { description: parsed.description } : {}), ...(parsed.exampleInput ? { exampleInput: parsed.exampleInput } : {}) },
     models, customBlocks, addedModels, addedBlocks,
   };
 }

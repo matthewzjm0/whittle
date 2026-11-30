@@ -10,6 +10,7 @@ Remaining work. Delete this folder once everything is done.
 
 ## In progress
 - [x] Server mode on the mini PC: Proxmox install/update scripts, systemd, access token sign-in, HTTP MCP at /mcp, Publish to agents (`web/docs/mini-pc.md`). Not yet tried on real Proxmox.
+- [x] Pipeline descriptions and example inputs (UI, files, MCP).
 - [ ] Bundled SearXNG for built-in web research (with the web research item below).
 - [ ] Built-in web research tools on model and agent blocks (search provider in Settings).
 - [x] Claude Code and OpenCode integration folders (`integrations/`); split into separate repos later if wanted.

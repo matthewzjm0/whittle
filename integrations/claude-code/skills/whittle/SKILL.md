@@ -9,7 +9,7 @@ Whittle pipelines are graphs of steps (model calls, agents, conditions, checks w
 
 ## Tools
 
-- `list_pipelines`: what is saved, which models each uses, and whether keys are available.
+- `list_pipelines`: what is saved, each pipeline's `description` and `example_input`, which models it uses, and whether keys are available. Pick the pipeline whose description fits the request, and shape your input like its example.
 - `validate_pipeline { name }`: checks a pipeline without any model calls. Run it before the first run.
 - `run_pipeline { name, input, max_cost_usd?, max_model_calls?, max_duration_seconds?, wait? }`: starts a run and returns `run_id`. With `wait: true` it waits a bounded time for the output.
 - `get_run { run_id }` / `stop_run { run_id }`: follow or stop a run.

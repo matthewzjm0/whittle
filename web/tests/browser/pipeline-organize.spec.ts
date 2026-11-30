@@ -74,3 +74,16 @@ test("a pipeline can be published for agents, and republishing asks before repla
   await page.getByRole("button", { name: "Publish to agents" }).click();
   await expect(page.getByText(/Published "Agent pipeline \d+" for agents/).first()).toBeVisible();
 });
+
+test("a pipeline description is edited in the Inspector, shown in the list and found by search", async ({ page }) => {
+  await page.goto("/builder?tab=pipeline");
+  await page.getByRole("button", { name: "Add a description so agents know when to use this pipeline" }).click();
+  const details = page.getByRole("group", { name: "Pipeline details" });
+  await details.getByRole("textbox", { name: "Description" }).fill("Turns meeting notes into action items.");
+  await details.getByRole("textbox", { name: "Example input" }).fill("Notes from Monday standup");
+  await expect(page.getByRole("button", { name: "Turns meeting notes into action items.", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "+ New pipeline" }).click();
+  await page.getByRole("textbox", { name: "Search pipelines" }).fill("action items");
+  await expect(page.getByRole("button", { name: /^Untitled pipeline.*Turns meeting notes into action items\./ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Pipeline 2/ })).toHaveCount(0);
+});

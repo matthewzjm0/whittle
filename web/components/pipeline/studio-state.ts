@@ -62,7 +62,14 @@ function restorePendingRun(value: unknown): PendingRun | undefined {
     || typeof pipelineName !== "string" || pipelineName.length > 128) return undefined;
   return { runId, startedAt, pipelineName };
 }
-export type SavedPipeline = { id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean; starred?: boolean };
+export type SavedPipeline = {
+  id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean; starred?: boolean;
+  /** What the pipeline does, in a sentence or two. Agents use it to pick the right pipeline. */
+  description?: string;
+  /** A typical input, so people and agents know what to send. */
+  exampleInput?: string;
+};
+export const PIPELINE_TEXT_LIMITS = { description: 500, exampleInput: 2000 } as const;
 /** Most pipeline tabs kept open at once. */
 export const MAX_OPEN_PIPELINES = 12;
 export type CustomBlock = CustomBlockDefinition;
@@ -228,7 +235,10 @@ export function restoreState(raw: string): StudioState {
     || !pipelines.every((pipeline) => pipeline && typeof pipeline.id === "string" && pipeline.id.length > 0 && pipeline.id.length <= 128
       && typeof pipeline.name === "string" && pipeline.name.length <= 100 && typeof pipeline.input === "string" && pipeline.input.length <= LIMITS.inputChars
       && (pipeline.saved === undefined || typeof pipeline.saved === "boolean")
-      && (pipeline.starred === undefined || typeof pipeline.starred === "boolean") && validGraph(pipeline.graph))
+      && (pipeline.starred === undefined || typeof pipeline.starred === "boolean")
+      && (pipeline.description === undefined || (typeof pipeline.description === "string" && pipeline.description.length <= PIPELINE_TEXT_LIMITS.description))
+      && (pipeline.exampleInput === undefined || (typeof pipeline.exampleInput === "string" && pipeline.exampleInput.length <= PIPELINE_TEXT_LIMITS.exampleInput))
+      && validGraph(pipeline.graph))
     || new Set(pipelines.map((pipeline) => pipeline.id)).size !== pipelines.length) throw new Error("Invalid saved pipelines.");
   const activePipelineId = pipelines.some((pipeline) => pipeline.id === parsed.activePipelineId)
     ? parsed.activePipelineId : pipelines[0].id;

@@ -35,6 +35,21 @@ async function rejects(promise: Promise<unknown>, pattern: RegExp) {
 }
 
 export function registerMcpTests(test: Test) {
+  test("MCP list_pipelines and validate_pipeline report descriptions and example inputs", async () => {
+    const { dir } = folder();
+    const mcp = handlers(dir);
+    const json = (await mcp.getPipeline({ name: "chain", format: "json" })).content;
+    const file = JSON.parse(json); file.pipeline.description = "Writes a daily summary."; file.pipeline.exampleInput = "today's notes";
+    await mcp.savePipeline({ content: JSON.stringify(file), file_name: "described" });
+    const listed = (await mcp.listPipelines()).pipelines.find((item) => item.file === "described.whittle.json")!;
+    assert.equal(listed.description, "Writes a daily summary.");
+    assert.equal(listed.example_input, "today's notes");
+    const validated = await mcp.validatePipeline({ name: "described" });
+    assert.equal((validated as Record<string, unknown>).description, "Writes a daily summary.");
+    const plain = (await mcp.listPipelines()).pipelines.find((item) => item.file === "chain.whittle.json")!;
+    assert.equal("description" in plain, false);
+  });
+
   test("MCP save_pipeline stores validated JSON from shared text and get_pipeline shares it back", async () => {
     const { dir } = folder();
     const mcp = handlers(dir);

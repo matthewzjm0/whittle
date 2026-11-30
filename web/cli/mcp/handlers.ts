@@ -178,9 +178,11 @@ export function createMcpHandlers(context: McpContext) {
     throw new McpToolError(`No pipeline named "${name}" in the pipelines folder.`);
   }
 
-  function describe(file: string, report: ValidationReport) {
+  function describe(file: string, report: ValidationReport, pipeline?: ParsedPipelineFile) {
     return {
       name: report.name,
+      ...(pipeline?.description ? { description: pipeline.description } : {}),
+      ...(pipeline?.exampleInput ? { example_input: pipeline.exampleInput } : {}),
       file,
       valid: report.ok,
       blocks: report.blocks,
@@ -199,7 +201,7 @@ export function createMcpHandlers(context: McpContext) {
         const real = await resolveFile(rootReal, file);
         if (!real) continue;
         const pipeline = await readPipeline(real);
-        pipelines.push(describe(file, validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools })));
+        pipelines.push(describe(file, validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools }), pipeline));
       } catch (error) {
         pipelines.push({ file, valid: false, error: error instanceof McpToolError ? error.message : "Cannot read the pipeline file." });
       }
@@ -210,7 +212,7 @@ export function createMcpHandlers(context: McpContext) {
   async function validate(args: unknown) {
     const { file, pipeline } = await load(record(args).name);
     const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
-    return { ...describe(file, report), errors: report.errors, warnings: report.warnings };
+    return { ...describe(file, report, pipeline), errors: report.errors, warnings: report.warnings };
   }
 
   function eventView(event: RunEvent, labels: Map<string, string> | undefined) {
@@ -353,7 +355,7 @@ export function createMcpHandlers(context: McpContext) {
     try { parsed = parsePipelineText(args.content); }
     catch (error) { throw new McpToolError(error instanceof SetupError ? error.message : "The pipeline is invalid."); }
     let text: string;
-    try { text = createPipelineFile({ name: parsed.name, input: parsed.input, graph: parsed.graph }, parsed.models, parsed.customBlocks); }
+    try { text = createPipelineFile({ name: parsed.name, input: parsed.input, graph: parsed.graph, description: parsed.description, exampleInput: parsed.exampleInput }, parsed.models, parsed.customBlocks); }
     catch (error) { throw new McpToolError(error instanceof Error ? error.message : "The pipeline could not be saved."); }
     const requested = typeof args.file_name === "string" && args.file_name.trim() ? args.file_name.trim().replace(/\.whittle\.json$/i, "") : parsed.name;
     const fileName = pipelineFileName(requested);
@@ -372,7 +374,7 @@ export function createMcpHandlers(context: McpContext) {
   async function getPipeline(argsValue: unknown) {
     const args = (argsValue && typeof argsValue === "object" ? argsValue : {}) as Record<string, unknown>;
     const loaded = await load(args.name);
-    const text = createPipelineFile({ name: loaded.pipeline.name, input: loaded.pipeline.input, graph: loaded.pipeline.graph }, loaded.pipeline.models, loaded.pipeline.customBlocks);
+    const text = createPipelineFile({ name: loaded.pipeline.name, input: loaded.pipeline.input, graph: loaded.pipeline.graph, description: loaded.pipeline.description, exampleInput: loaded.pipeline.exampleInput }, loaded.pipeline.models, loaded.pipeline.customBlocks);
     return { file: loaded.file, format: args.format === "json" ? "json" : "markdown", content: args.format === "json" ? text : createPipelineMarkdown(text) };
   }
 

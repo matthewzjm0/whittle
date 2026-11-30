@@ -96,6 +96,8 @@
 .pageToolbar { flex: none; padding: 20px 24px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid var(--border); background: var(--panel); min-height: 92px; }
 .eyebrow { font: 9px var(--font-geist-mono), monospace; color: var(--text-faint); letter-spacing: 1.7px; display: block; margin-bottom: 6px; }
 .pipelineName { display: block; padding: 0 !important; border: 0 !important; background: transparent !important; border-radius: 0 !important; font-size: 20px !important; font-weight: 550 !important; max-width: 100%; width: 270px; color: var(--text) !important; }
+.pipelineDescription { display: block; max-width: 640px; margin-top: 4px; padding: 0; border: 0; background: transparent; color: var(--text-faint); font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pipelineDescription:hover { color: var(--text-dim); text-decoration: underline; }
 .pipelineName:focus { outline: none !important; box-shadow: 0 1px 0 0 var(--accent); }
 .pageToolbar h1 { font-family: var(--serif); font-size: 18px; margin: 0; font-weight: 600; color: var(--text); max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toolbarActions { display: flex; gap: 9px; }

@@ -106,6 +106,25 @@ export function registerPipelineFileTests(test: (name: string, run: () => void |
     assert.throws(() => importPipelineFile("# Just notes\nno pipeline here", initialState()), PipelineFileError);
   });
 
+  test("descriptions and example inputs travel through files, share text and imports", () => {
+    const text = createPipelineFile({ name: "Deck", input: "", graph, description: "  Builds a slide deck from a topic.  ", exampleInput: "Q3 results for sales" }, workspace().models, workspace().customBlocks);
+    const file = JSON.parse(text);
+    assert.equal(file.pipeline.description, "Builds a slide deck from a topic.");
+    assert.equal(file.pipeline.exampleInput, "Q3 results for sales");
+    const parsed = parsePipelineFile(text);
+    assert.equal(parsed.description, "Builds a slide deck from a topic.");
+    const markdown = createPipelineMarkdown(text);
+    assert.match(markdown, /# Whittle pipeline: Deck\n\nBuilds a slide deck from a topic\./);
+    assert.match(markdown, /## Example input\n\n> Q3 results for sales/);
+    const imported = importPipelineFile(markdown, initialState());
+    assert.equal(imported.pipeline.description, "Builds a slide deck from a topic.");
+    assert.equal(imported.pipeline.exampleInput, "Q3 results for sales");
+    const tooLong = JSON.parse(text); tooLong.pipeline.description = "x".repeat(501);
+    assert.throws(() => parsePipelineFile(JSON.stringify(tooLong)), PipelineFileError);
+    const blank = JSON.parse(createPipelineFile({ name: "Plain", input: "", graph, description: "   " }, workspace().models, workspace().customBlocks));
+    assert.equal("description" in blank.pipeline, false);
+  });
+
   test("pipeline import rejects malformed or foreign files and strips unknown fields", () => {
     const state = initialState();
     assert.throws(() => importPipelineFile("not json", state), /not valid JSON/);
