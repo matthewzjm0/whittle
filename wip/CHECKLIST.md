@@ -9,7 +9,8 @@ Remaining work. Delete this folder once everything is done.
 - [ ] Run the manual checks in `web/docs/manual-testing.md` (real providers, services, restart, plugin, mini PC).
 
 ## In progress
-- [ ] Server mode on the mini PC (Docker/Proxmox, `whittle serve`, HTTP MCP at /mcp, access token, bundled SearXNG).
+- [x] Server mode on the mini PC: Proxmox install/update scripts, systemd, access token sign-in, HTTP MCP at /mcp, Publish to agents (`web/docs/mini-pc.md`). Not yet tried on real Proxmox.
+- [ ] Bundled SearXNG for built-in web research (with the web research item below).
 - [ ] Built-in web research tools on model and agent blocks (search provider in Settings).
 - [x] Claude Code and OpenCode integration folders (`integrations/`); split into separate repos later if wanted.
 - [ ] Try the OpenCode integration on a machine with OpenCode installed (`integrations/opencode/install.sh`).

@@ -30,6 +30,10 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks and pull request ex
 
 [Apache-2.0](./LICENSE). See [`NOTICE`](./NOTICE). Releases up to and including v0.2.0 were published under MIT.
 
+## Run it on a mini PC
+
+Whittle can run as an always-on service (for example in a Proxmox container) with a sign-in token, so runs keep going with your laptop closed and agents anywhere on your network can use your pipelines through its MCP endpoint. See [`web/docs/mini-pc.md`](web/docs/mini-pc.md).
+
 ## Use Whittle from an AI agent
 
 Pick the setup for the agent you use. Both connect the agent to your pipelines through the same bundled MCP server and teach it with the same `whittle` skill.

@@ -62,10 +62,14 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] Ask for `get_pipeline` of one: you get shareable text back.
 - [ ] Without keys in the environment: Claude tells you which variable to set instead of asking for the key in chat.
 
-## 8. Mini PC / server setup
-- [ ] Run Whittle on the mini PC (`npm run build && npm start -- -H 0.0.0.0` only on a trusted network) and open it from another device: works; background runs keep going with the laptop closed.
-- [ ] Run history lives in `.pipeline-runs` on the mini PC and survives a reboot (interrupted runs come back resumable).
-- [ ] Remember: there is no login. Do not expose it to the internet or an untrusted network.
+## 8. Mini PC / server setup (`web/docs/mini-pc.md`)
+- [ ] `deploy/proxmox/install.sh` in a fresh Debian 12 LXC finishes; `systemctl status whittle` is active (if it fails to start, check `journalctl -u whittle`).
+- [ ] From the laptop, `http://<mini-pc>:3000` shows the sign-in page; the token from `/etc/whittle/whittle.env` signs in; a wrong token is refused.
+- [ ] Background runs keep going with the laptop closed; reboot the container: history is still there and interrupted runs are resumable.
+- [ ] **Publish to agents** on a pipeline, then from Claude Code (`claude mcp add --transport http ...`) ask to list and run it: the run appears in the Runs tab.
+- [ ] Same from OpenCode with the remote config.
+- [ ] `curl http://<mini-pc>:3000/mcp` without the token returns 401.
+- [ ] `update.sh` updates and restarts; settings and token are kept.
 
 ## 9. Phone and accessibility spot checks
 - [ ] Open Chat, Pipelines, Runs and Settings on a phone: no sideways scrolling; buttons are tappable.

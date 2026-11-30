@@ -15,6 +15,7 @@
 - **Autosave pipelines** (on by default): edits save after a short pause and when switching. Imported, pasted and generated pipelines stay unsaved for review.
 - **Share codes.** Compact `WHITTLE1.` codes, optionally password-encrypted (`WHITTLE1E.`, AES-256-GCM).
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
+- **Server mode for a mini PC.** Proxmox/Debian install and update scripts with a systemd service; `WHITTLE_ACCESS_TOKEN` sign-in for the web app and APIs; a network MCP endpoint at `/mcp` (Bearer token) whose runs share the web app's Runs tab; **Publish to agents** puts pipelines into the server's library. Guide: `web/docs/mini-pc.md`.
 - **OpenCode integration** (`integrations/opencode`): install script, the `whittle` skill, and `/whittle` and `/whittle-save` commands, using the same bundled MCP server.
 - **Claude Code plugin** (this repo is a marketplace; now in `integrations/claude-code`): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
 - Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
