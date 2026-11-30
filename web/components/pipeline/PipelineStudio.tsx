@@ -25,11 +25,12 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens, responseModeInstruction,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
+import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, importPipelineFile, pipelineFileName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
-import type { ChatMessage, Conversation, SavedPipeline, StudioState } from "./studio-state";
+import { BackgroundRunError, followBackgroundRun, notifyRunFinished, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
+import type { ChatMessage, Conversation, PendingRun, SavedPipeline, StudioState } from "./studio-state";
 import s from "./studio.module.css";
 
 const BLOCKS = [
@@ -61,6 +62,15 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
     case "http": return `${action.method} ${action.url}`;
     case "cost": return "Summarizes model usage costs accumulated so far";
   }
+}
+
+/** Parses an optional positive settings number; empty or invalid input clears the limit. */
+function positiveNumber(raw: string, max: number, integer: boolean): number | undefined {
+  if (!raw.trim()) return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  const bounded = Math.min(max, integer ? Math.floor(value) : value);
+  return bounded > 0 ? bounded : undefined;
 }
 
 type ChatAttachment = { name: string; text: string };
@@ -98,6 +108,9 @@ export function PipelineStudio() {
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
+  /** The background run this page is following, so Stop can stop it on the server. */
+  const backgroundRunRef = useRef<string | null>(null);
+  const userStoppedRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
   const pipelineImportRef = useRef<HTMLInputElement>(null);
@@ -440,9 +453,47 @@ export function PipelineStudio() {
   }
 
   function stop() {
+    userStoppedRef.current = true;
+    const runId = backgroundRunRef.current;
+    if (runId) void stopBackgroundRun(runId).catch(() => setError("The background run could not be stopped. It may still be running on the server."));
     requestRef.current?.abort();
     settleRunningNodes("stopped");
     setStatus("Stopped. No further pipeline steps will run.");
+  }
+
+  /** Applies one run event to the canvas, monitor and metrics. Returns the result on "complete"; throws on "error". */
+  function applyPipelineEvent(event: PipelineEvent, graph: PipelineGraph, aborted: boolean): { text: string; usage?: TokenUsage } | undefined {
+    runMetrics.record(event);
+    if (event.type === "worker-input" && event.nodeId && typeof event.assignment === "string" && Array.isArray(event.messages)) {
+      const nodeId = event.nodeId;
+      const entry: WorkerInput = { branchId: event.branchId, assignment: event.assignment, messages: event.messages };
+      setWorkerInputs((previous) => ({ ...previous, [nodeId]: [...(previous[nodeId] ?? []), entry].slice(-WORKER_INPUT_HISTORY) }));
+    }
+    if (event.type === "error") {
+      if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: aborted ? "stopped" : "failed" }));
+      throw new Error(event.error || "Pipeline failed.");
+    }
+    if (event.type === "node-start") {
+      setActiveNodeId(event.nodeId);
+      if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "running" }));
+      const node = graph.nodes.find((item) => item.id === event.nodeId);
+      setStatus(node?.type === "delegated" ? `Planning and running workers: ${node.label}...` : `Running ${node?.label ?? "pipeline block"}...`);
+    }
+    if (event.type === "node-iteration") {
+      const node = event.nodeId ? graph.nodes.find((item) => item.id === event.nodeId) : undefined;
+      setStatus(`${node?.label ?? "Agent block"} · model call ${event.iteration ?? ""} ${event.tool ? `· ran tool ${event.tool}` : "· choosing next action"}...`.replace(/\s+/g, " "));
+    }
+    if (event.type === "node-complete" && event.nodeId) {
+      setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "complete" }));
+      setOutputs((previous) => {
+        const output = event.output ?? "";
+        if (!event.branchId) return { ...previous, [event.nodeId!]: output };
+        const branchOutput = `Branch ${event.branchId}:\n${output}`;
+        return { ...previous, [event.nodeId!]: previous[event.nodeId!] ? `${previous[event.nodeId!]}\n\n${branchOutput}` : branchOutput };
+      });
+    }
+    if (event.type === "complete") return { text: event.output ?? "", usage: event.usage };
+    return undefined;
   }
 
   async function streamPipelineEvents(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
@@ -455,43 +506,11 @@ export function PipelineStudio() {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let completed = false;
-    let text = "";
-    let usage: TokenUsage | undefined;
-    function consume(line: string) {
+    let result: { text: string; usage?: TokenUsage } | undefined;
+    const consume = (line: string) => {
       if (!line.trim()) return;
-      const event = JSON.parse(line) as PipelineEvent;
-      runMetrics.record(event);
-      if (event.type === "worker-input" && event.nodeId && typeof event.assignment === "string" && Array.isArray(event.messages)) {
-        const nodeId = event.nodeId;
-        const entry: WorkerInput = { branchId: event.branchId, assignment: event.assignment, messages: event.messages };
-        setWorkerInputs((previous) => ({ ...previous, [nodeId]: [...(previous[nodeId] ?? []), entry].slice(-WORKER_INPUT_HISTORY) }));
-      }
-      if (event.type === "error") {
-        if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: controller.signal.aborted ? "stopped" : "failed" }));
-        throw new Error(event.error || "Pipeline failed.");
-      }
-      if (event.type === "node-start") {
-        setActiveNodeId(event.nodeId);
-        if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "running" }));
-        const node = graph.nodes.find((item) => item.id === event.nodeId);
-        setStatus(node?.type === "delegated" ? `Planning and running workers: ${node.label}...` : `Running ${node?.label ?? "pipeline block"}...`);
-      }
-      if (event.type === "node-iteration") {
-        const node = event.nodeId ? graph.nodes.find((item) => item.id === event.nodeId) : undefined;
-        setStatus(`${node?.label ?? "Agent block"} · model call ${event.iteration ?? ""} ${event.tool ? `· ran tool ${event.tool}` : "· choosing next action"}...`.replace(/\s+/g, " "));
-      }
-      if (event.type === "node-complete" && event.nodeId) {
-        setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "complete" }));
-        setOutputs((previous) => {
-          const output = event.output ?? "";
-          if (!event.branchId) return { ...previous, [event.nodeId!]: output };
-          const branchOutput = `Branch ${event.branchId}:\n${output}`;
-          return { ...previous, [event.nodeId!]: previous[event.nodeId!] ? `${previous[event.nodeId!]}\n\n${branchOutput}` : branchOutput };
-        });
-      }
-      if (event.type === "complete") { text = event.output ?? ""; usage = event.usage; completed = true; }
-    }
+      result = applyPipelineEvent(JSON.parse(line) as PipelineEvent, graph, controller.signal.aborted) ?? result;
+    };
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -501,8 +520,46 @@ export function PipelineStudio() {
         if (done) { consume(buffer); break; }
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-    if (!completed) throw new Error("Connection closed before the pipeline finished.");
-    return { text, usage };
+    if (!result) throw new Error("Connection closed before the pipeline finished.");
+    return result;
+  }
+
+  /** Follows a background run to its result; aborting the controller only stops following. */
+  async function followRunToResult(runId: string, graph: PipelineGraph, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
+    let result: { text: string; usage?: TokenUsage } | undefined;
+    const final = await followBackgroundRun(runId, (event) => {
+      result = applyPipelineEvent(event, graph, controller.signal.aborted || userStoppedRef.current) ?? result;
+    }, { signal: controller.signal });
+    if (final.status === "completed") return result ?? { text: final.output ?? "", usage: final.usage };
+    throw new Error(final.error || "The background run did not finish.");
+  }
+
+  async function runPipelineInBackground(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number,
+    controller: AbortController, conversationId: string, pipeline: SavedPipeline): Promise<{ text: string; usage?: TokenUsage }> {
+    const settings = state.runSettings;
+    const run = await startBackgroundRun({
+      graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs,
+      budget: runBudgetFromSettings(settings), pipelineName: pipeline.name.slice(0, 128), pipelineId: pipeline.id.slice(0, 128), conversationId: conversationId.slice(0, 128),
+      ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
+    }, controller.signal);
+    backgroundRunRef.current = run.id;
+    const pendingRun: PendingRun = { runId: run.id, startedAt: run.createdAt, pipelineName: pipeline.name.slice(0, 128) };
+    updateConversation({ pendingRun }, conversationId);
+    setStatus(`Running "${pipeline.name}" in the background. You can close this tab; the reply will be here when you come back.`);
+    return followRunToResult(run.id, graph, controller);
+  }
+
+  /** Appends a reply, captures an HTML artifact and reports status. Shared by live and reconnected runs. */
+  function deliverReply(conversationId: string, messages: ChatMessage[], text: string, name: string, usage: TokenUsage | undefined, title: string) {
+    const reply = newChatMessage("assistant", text, name, usage);
+    setState((prev) => ({ ...prev, conversations: prev.conversations.map((c) => c.id === conversationId ? { ...c, messages: [...messages, reply] } : c) }));
+    // A reply carrying a full HTML document becomes a versioned artifact for this conversation.
+    const artifactHtml = extractHtmlDocument(text);
+    if (artifactHtml && artifactHtml.length <= LIMITS.textChars) {
+      setState((prev) => ({ ...prev, artifacts: saveArtifact(prev.artifacts, { conversationId, kind: "html", text: artifactHtml, title: title || "Untitled artifact" }).artifacts }));
+      setArtifactPanelOpen(true);
+    }
+    setStatus(artifactHtml && artifactHtml.length > LIMITS.textChars ? "Response received, but the HTML artifact exceeds the size limit and was not saved." : "Response received.");
   }
 
   async function attachFile(file?: File) {
@@ -616,6 +673,8 @@ export function PipelineStudio() {
     if (chatUsesPipeline) { setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); setWorkerInputs({}); setWorkerInputPipelineId(chatPipeline?.id ?? null); }
     if (chatUsesPipeline && chatPipeline) runMetrics.begin(chatPipeline, state.customBlocks);
     const controller = new AbortController(); requestRef.current = controller;
+    userStoppedRef.current = false;
+    let keepPending = false;
     try {
       let responseText = "";
       let responseUsage: TokenUsage | undefined;
@@ -636,8 +695,11 @@ export function PipelineStudio() {
         const customBlocks = applyResponseModeToCustomBlocks(state.customBlocks.map((block) => block.action.kind === "model" && conversation.system.trim()
           ? { ...block, action: { ...block.action, prompt: [conversation.system.trim(), block.action.prompt].filter(Boolean).join("\n\n") } }
           : block), state.responseMode);
-        const result = await streamPipelineEvents(graph, customBlocks, serializedInput, chatOutputTokens, controller);
+        const result = state.runSettings.background
+          ? await runPipelineInBackground(graph, customBlocks, serializedInput, chatOutputTokens, controller, id, selectedPipeline)
+          : await streamPipelineEvents(graph, customBlocks, serializedInput, chatOutputTokens, controller);
         responseText = result.text; responseUsage = result.usage; responseName = selectedPipeline.name;
+        if (backgroundRunRef.current && state.runSettings.notifyBrowser) notifyRunFinished(`Whittle: "${selectedPipeline.name}" finished`, responseText);
       } else {
         const response = await fetch("/api/pipeline", {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
@@ -648,28 +710,59 @@ export function PipelineStudio() {
         if (typeof data.text !== "string") throw new Error("The model returned no response.");
         responseText = data.text; responseUsage = data.usage; responseName = chatModel!.name;
       }
-      const reply = newChatMessage("assistant", responseText, responseName, responseUsage);
-      updateConversation({ messages: [...messages, reply] }, id);
-      // A reply carrying a full HTML document becomes a versioned artifact for this conversation.
-      const artifactHtml = extractHtmlDocument(responseText);
-      if (artifactHtml && artifactHtml.length <= LIMITS.textChars) {
-        setState((prev) => ({ ...prev, artifacts: saveArtifact(prev.artifacts, {
-          conversationId: id, kind: "html", text: artifactHtml,
-          title: conversation.title.trim() || text.slice(0, 48) || "Untitled artifact",
-        }).artifacts }));
-        setArtifactPanelOpen(true);
-      }
-      setStatus(artifactHtml && artifactHtml.length > LIMITS.textChars ? "Response received, but the HTML artifact exceeds the size limit and was not saved." : "Response received.");
+      deliverReply(id, messages, responseText, responseName, responseUsage, conversation.title.trim() || text.slice(0, 48));
     } catch (e) {
-      if (controller.signal.aborted) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
+      // Leaving the page stops following a background run, not the run itself: keep it pending to reconnect later.
+      if (controller.signal.aborted && backgroundRunRef.current && !userStoppedRef.current) keepPending = true;
+      else if (controller.signal.aborted || userStoppedRef.current) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
       else { settleRunningNodes("failed"); setError(e instanceof Error ? e.message : "Chat request failed."); setStatus("Chat request failed."); }
     } finally {
+      if (backgroundRunRef.current && !keepPending) updateConversation({ pendingRun: undefined }, id);
+      backgroundRunRef.current = null; userStoppedRef.current = false;
       requestRef.current = null; setBusy(null); setActiveNodeId(undefined);
       if (chatUsesPipeline && chatPipeline?.id !== state.activePipelineId) {
         setSelectedId(null); setNodeStatuses({}); setOutputs({});
       }
     }
   }
+
+  /** After a reload, picks up the newest background run whose reply has not arrived and follows it to the end. */
+  const resumePendingRun = useEffectEvent(async () => {
+    if (requestRef.current) return;
+    const current = stateRef.current;
+    const pending = current.conversations.filter((c) => c.pendingRun).sort((a, b) => b.pendingRun!.startedAt - a.pendingRun!.startedAt)[0];
+    if (!pending?.pendingRun) return;
+    const { runId, pipelineName } = pending.pendingRun;
+    const conversationId = pending.id;
+    const pipeline = current.pipelines.find((item) => item.id === pending.pipelineId);
+    const graph: PipelineGraph = pipeline?.graph ?? { nodes: [], edges: [] };
+    const controller = new AbortController(); requestRef.current = controller;
+    backgroundRunRef.current = runId; userStoppedRef.current = false;
+    let keepPending = false;
+    setBusy("chat"); setError("");
+    setStatus(`Reconnected to the background run of "${pipelineName}". It kept running while this page was closed.`);
+    setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); setWorkerInputs({}); setWorkerInputPipelineId(pipeline?.id ?? null);
+    if (pipeline) runMetrics.begin(pipeline, current.customBlocks);
+    try {
+      const result = await followRunToResult(runId, graph, controller);
+      const messages = stateRef.current.conversations.find((c) => c.id === conversationId)?.messages ?? [];
+      deliverReply(conversationId, messages, result.text, pipelineName, result.usage, pending.title);
+      if (stateRef.current.runSettings.notifyBrowser) notifyRunFinished(`Whittle: "${pipelineName}" finished`, result.text);
+    } catch (e) {
+      if (controller.signal.aborted && !userStoppedRef.current) keepPending = true;
+      else if (userStoppedRef.current) { settleRunningNodes("stopped"); setStatus("Background run stopped. You can retry the last message."); }
+      else if (e instanceof BackgroundRunError && e.status === 404) {
+        setError("This conversation's background run is no longer on the server (it was deleted, pruned, or the run history folder was cleared). Retry the last message to run it again.");
+        setStatus("Background run not found.");
+      } else { settleRunningNodes("failed"); setError(e instanceof Error ? e.message : "The background run failed."); setStatus("Background run failed."); }
+    } finally {
+      if (!keepPending) updateConversation({ pendingRun: undefined }, conversationId);
+      backgroundRunRef.current = null; userStoppedRef.current = false;
+      requestRef.current = null; setBusy(null); setActiveNodeId(undefined);
+    }
+  });
+
+  useEffect(() => { if (ready) void resumePendingRun(); }, [ready]);
 
   function saveModel(model: StudioModel) {
     setState((prev) => ({ ...prev, models: prev.models.some((m) => m.id === model.id) ? prev.models.map((m) => m.id === model.id ? model : m) : [...prev.models, model] }));
@@ -729,12 +822,52 @@ export function PipelineStudio() {
   const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
   const leaderPool = selectedNode?.leaderPool ?? [];
   const workerPool = selectedNode?.workerPool ?? [];
+  function updateRunSettings(patch: Partial<StudioState["runSettings"]>) {
+    setState((previous) => {
+      const next: Record<string, unknown> = { ...previous.runSettings, ...patch };
+      for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
+      return { ...previous, runSettings: next as StudioState["runSettings"] };
+    });
+  }
+
+  async function setBrowserNotifications(enabled: boolean) {
+    if (!enabled) { updateRunSettings({ notifyBrowser: false }); return; }
+    if (typeof Notification === "undefined") { setError("This browser does not support notifications."); return; }
+    const permission = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+    if (permission !== "granted") { setError("Notifications are blocked for this site. Allow them in the browser's site settings to use this option."); return; }
+    updateRunSettings({ notifyBrowser: true });
+  }
+
   const settingsFields = <>
     <Field label="Max retries per Check" hint={`Maximum retries after a failed check (up to ${LIMITS.checkRetries}).`}>
       <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={!!busy}
         onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
     </Field>
     <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
+    <fieldset className={s.settingsGroup} aria-label="Background runs">
+      <legend>Background runs</legend>
+      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={!!busy}
+        onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
+      <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder.</small>
+      <Field label="Run cost limit (USD)" hint="Stops a run once its cost reaches this. Needs provider-reported cost or per-token prices on each model; otherwise the run stops at its first model call. Leave empty for no limit.">
+        <input type="number" min={0.01} step={0.01} max={RUN_SETTING_LIMITS.maxCostUsd} placeholder="No limit" value={state.runSettings.maxCostUsd ?? ""} disabled={!!busy}
+          onChange={(event) => updateRunSettings({ maxCostUsd: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxCostUsd, false) })} />
+      </Field>
+      <Field label="Run model-call limit" hint={`Stops a run before it makes more model calls than this (up to ${LIMITS.pipelineModelCalls}).`}>
+        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxModelCalls} placeholder="No limit" value={state.runSettings.maxModelCalls ?? ""} disabled={!!busy}
+          onChange={(event) => updateRunSettings({ maxModelCalls: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxModelCalls, true) })} />
+      </Field>
+      <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Useful for overnight loops.">
+        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxDurationMinutes} placeholder="No limit" value={state.runSettings.maxDurationMinutes ?? ""} disabled={!!busy}
+          onChange={(event) => updateRunSettings({ maxDurationMinutes: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxDurationMinutes, true) })} />
+      </Field>
+      <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser.">
+        <input type="url" inputMode="url" placeholder="https://..." maxLength={2048} value={state.runSettings.webhookUrl ?? ""} disabled={!!busy}
+          onChange={(event) => updateRunSettings({ webhookUrl: event.target.value.trim() || undefined })} />
+      </Field>
+      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.notifyBrowser} disabled={!!busy}
+        onChange={(event) => { void setBrowserNotifications(event.target.checked); }} /> Browser notification when a background run finishes</label>
+    </fieldset>
     <details><summary>Advanced</summary>
     <Field label="Output token reservation" hint="Auto reserves up to 4096 tokens per pipeline call (at most half the model window), or 512 for Minimal / 4096 for Detailed direct chat, clamped to estimated remaining context. Longer pipeline outputs can increase costs. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
     <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>

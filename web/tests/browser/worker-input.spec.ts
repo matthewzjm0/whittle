@@ -19,6 +19,8 @@ test("worker assignment is visible while the worker is still running", async ({ 
   state.pipelines[0] = { ...state.pipelines[0], graph: state.graph, saved: true };
   state.conversations = [{ id: "c", title: "Fixture", modelId: "m", pipelineId: state.activePipelineId, system: "", historyLimit: 40, messages: [] }];
   state.activeConversationId = "c";
+  // This test covers the live streaming path; background runs have their own spec.
+  state.runSettings = { background: false, notifyBrowser: false };
   await page.addInitScript((value) => {
     localStorage.setItem("pipeline-studio.v1", JSON.stringify(value));
     const originalFetch = window.fetch;

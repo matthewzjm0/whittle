@@ -13,7 +13,49 @@ export type Conversation = {
   system: string;
   historyLimit: number;
   messages: ChatMessage[];
+  /** A background pipeline run whose reply has not arrived yet; the app reconnects to it after a reload. */
+  pendingRun?: PendingRun;
 };
+export type PendingRun = { runId: string; startedAt: number; pipelineName: string };
+/** Background-run behaviour for pipeline chats. Caps are enforced by the server, not just reported. */
+export type RunSettings = {
+  background: boolean;
+  maxCostUsd?: number;
+  maxModelCalls?: number;
+  maxDurationMinutes?: number;
+  /** HTTPS URL that receives a JSON summary when a background run finishes. */
+  webhookUrl?: string;
+  /** Show a browser notification when a background run finishes while this page is open in the background. */
+  notifyBrowser: boolean;
+};
+export const RUN_SETTING_LIMITS = { maxCostUsd: 10_000, maxModelCalls: LIMITS.pipelineModelCalls, maxDurationMinutes: 7 * 24 * 60 } as const;
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function defaultRunSettings(): RunSettings {
+  return { background: true, notifyBrowser: false };
+}
+
+export function restoreRunSettings(value: unknown): RunSettings {
+  const settings = defaultRunSettings();
+  if (!value || typeof value !== "object" || Array.isArray(value)) return settings;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.background === "boolean") settings.background = raw.background;
+  if (typeof raw.notifyBrowser === "boolean") settings.notifyBrowser = raw.notifyBrowser;
+  const positive = (item: unknown, max: number, integer: boolean) => typeof item === "number" && Number.isFinite(item) && item > 0 && item <= max && (!integer || Number.isInteger(item));
+  if (positive(raw.maxCostUsd, RUN_SETTING_LIMITS.maxCostUsd, false)) settings.maxCostUsd = raw.maxCostUsd as number;
+  if (positive(raw.maxModelCalls, RUN_SETTING_LIMITS.maxModelCalls, true)) settings.maxModelCalls = raw.maxModelCalls as number;
+  if (positive(raw.maxDurationMinutes, RUN_SETTING_LIMITS.maxDurationMinutes, true)) settings.maxDurationMinutes = raw.maxDurationMinutes as number;
+  if (typeof raw.webhookUrl === "string" && raw.webhookUrl.length <= 2048 && /^https:\/\/\S+$/i.test(raw.webhookUrl)) settings.webhookUrl = raw.webhookUrl;
+  return settings;
+}
+
+function restorePendingRun(value: unknown): PendingRun | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { runId, startedAt, pipelineName } = value as Record<string, unknown>;
+  if (typeof runId !== "string" || !RUN_ID.test(runId) || typeof startedAt !== "number" || !Number.isFinite(startedAt)
+    || typeof pipelineName !== "string" || pipelineName.length > 128) return undefined;
+  return { runId, startedAt, pipelineName };
+}
 export type SavedPipeline = { id: string; name: string; graph: PipelineGraph; input: string; saved?: boolean };
 export type CustomBlock = CustomBlockDefinition;
 export type ArtifactKind = "html" | "text";
@@ -47,6 +89,7 @@ export type StudioState = {
   conversations: Conversation[];
   activeConversationId: string | null;
   artifacts: Artifact[];
+  runSettings: RunSettings;
 };
 export const STORAGE_KEY = "pipeline-studio.v1";
 
@@ -62,7 +105,7 @@ function withoutApiKey<T extends { apiKey?: string }>(value: T): Omit<T, "apiKey
 
 export function initialState(): StudioState {
   const graph = defaultGraph();
-  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null, artifacts: [] };
+  return { version: 3, models: [], customBlocks: [], pipelines: [{ id: "pipeline-default", name: "Untitled pipeline", graph, input: "" }], activePipelineId: "pipeline-default", graph, pipelineName: "Untitled pipeline", input: "", outputTokensMode: "auto", maxOutputTokens: 2048, responseMode: "minimal", maxCheckRetries: DEFAULT_CHECK_RETRIES, providerTimeoutMs: LIMITS.providerTimeoutMs, conversations: [], activeConversationId: null, artifacts: [], runSettings: defaultRunSettings() };
 }
 
 export function newConversation(modelId = ""): Conversation {
@@ -185,6 +228,11 @@ export function restoreState(raw: string): StudioState {
       && (m.modelName === undefined || typeof m.modelName === "string")
       && (m.usage === undefined || (m.usage && Number.isSafeInteger(m.usage.input) && m.usage.input >= 0 && Number.isSafeInteger(m.usage.output) && m.usage.output >= 0)))).slice(0, 100);
   if (conversations.length !== parsed.conversations.length) throw new Error("Invalid saved conversations.");
+  for (const conversation of conversations) {
+    const pendingRun = restorePendingRun(conversation.pendingRun);
+    if (pendingRun) conversation.pendingRun = pendingRun;
+    else delete conversation.pendingRun;
+  }
   const rawArtifacts = parsed.artifacts ?? [];
   if (!Array.isArray(rawArtifacts)) throw new Error("Invalid saved artifacts.");
   const artifacts = clipArtifacts(rawArtifacts.map((raw) => {
@@ -216,5 +264,6 @@ export function restoreState(raw: string): StudioState {
       ? parsed.providerTimeoutMs : LIMITS.providerTimeoutMs,
     activeConversationId: conversations.some((c) => c.id === parsed.activeConversationId) ? parsed.activeConversationId : conversations[0]?.id ?? null,
     artifacts,
+    runSettings: restoreRunSettings((parsed as { runSettings?: unknown }).runSettings),
   };
 }
