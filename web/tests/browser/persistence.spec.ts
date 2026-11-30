@@ -186,4 +186,15 @@ test("undo restores added and deleted blocks", async ({ page }) => {
   await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  // Redo brings the deletion back (button, then keyboard after another undo); a new edit clears the redo history.
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  await library.getByRole("button", { name: /Condition/ }).click();
+  await expect(page.getByRole("button", { name: "Redo", exact: true })).toBeDisabled();
 });

@@ -13,6 +13,7 @@
 - **Pipeline files.** Export and import single pipelines as `.whittle.json` (never with API keys; export is blocked if a field looks like a credential).
 - **Headless CLI** (`whittle run`, `whittle validate`) and a **stdio MCP server** (`list_pipelines`, `validate_pipeline`, `run_pipeline`, `get_run`, `stop_run`) for `.whittle.json` files. See `web/docs/cli-and-mcp.md`.
 - Typing in the chat box with no conversation selected starts one.
+- **Redo** in the pipeline editor (button, Ctrl+Shift+Z or Ctrl+Y).
 - **Workspace backup and restore** (Settings): one file with pipelines, chats, models, custom blocks, artifacts and settings, never keys; restore shows a preview and keeps keys already in the browser for the same models.
 - **Pipeline descriptions and example inputs** (Inspector → Pipeline details): shown in the list, searchable, exported and shared, and returned to agents by `list_pipelines` so they can pick the right pipeline.
 - **Pipeline tabs, stars and search.** Open pipelines stay as tabs; starred pipelines sort first; search covers names, block names, instructions and custom blocks.

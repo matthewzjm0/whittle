@@ -71,6 +71,7 @@ export function PipelineStudio() {
   const [showMath, setShowMath] = useState(false);
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
   /** The background run this page is following, so Stop can stop it on the server. */
   const backgroundRunRef = useRef<string | null>(null);
@@ -85,6 +86,7 @@ export function PipelineStudio() {
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const undoRef = useRef<PipelineGraph[]>([]);
+  const redoRef = useRef<PipelineGraph[]>([]);
   const undoCoalesceRef = useRef(false);
   const lastEditAtRef = useRef(0);
 
@@ -156,27 +158,34 @@ export function PipelineStudio() {
     const now = performance.now();
     const burst = now - lastEditAtRef.current < 1000;
     lastEditAtRef.current = now;
+    // A new edit ends the redo history, as in any editor.
+    redoRef.current = [];
+    setCanRedo(false);
     if (coalesce && undoCoalesceRef.current && burst) return;
     undoRef.current = [...undoRef.current.slice(-49), previous];
     undoCoalesceRef.current = coalesce;
     setCanUndo(true);
   }
 
+  function resetHistory() {
+    undoRef.current = [];
+    redoRef.current = [];
+    undoCoalesceRef.current = false;
+    setCanUndo(false);
+    setCanRedo(false);
+  }
+
   function clearUndo() {
     // Switching away saves pending edits now, instead of dropping the autosave that was about to happen.
     if (userEditRef.current && state.autosavePipelines) setState(saveActivePipeline);
     userEditRef.current = false;
-    undoRef.current = [];
-    undoCoalesceRef.current = false;
-    setCanUndo(false);
+    resetHistory();
   }
 
   /** Replaces the whole workspace from a backup and resets the editor session, so nothing from before leaks in. */
   function restoreWorkspace(restored: StudioState) {
     if (busy) return;
-    undoRef.current = [];
-    undoCoalesceRef.current = false;
-    setCanUndo(false);
+    resetHistory();
     userEditRef.current = false;
     unlockStorage();
     runMetrics.clear();
@@ -205,24 +214,44 @@ export function PipelineStudio() {
     setOutputs({});
   }
 
+  /** Shows a graph from the undo or redo history; the graph it replaces goes onto the other stack. */
+  function showHistoryGraph(graph: PipelineGraph, message: string) {
+    undoCoalesceRef.current = false;
+    userEditRef.current = true;
+    setCanUndo(undoRef.current.length > 0);
+    setCanRedo(redoRef.current.length > 0);
+    setState((prev) => ({ ...prev, graph, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph, saved: false } : pipeline) }));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+    setStatus(message);
+  }
+
   function undoGraph() {
     if (requestRef.current || generatingPipeline) return;
     const previous = undoRef.current.pop();
     if (!previous) return;
-    undoCoalesceRef.current = false;
-    setCanUndo(undoRef.current.length > 0);
-    setState((prev) => ({ ...prev, graph: previous, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph: previous, saved: false } : pipeline) }));
-    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
-    setStatus("Undid the last pipeline change.");
+    redoRef.current = [...redoRef.current.slice(-49), state.graph];
+    showHistoryGraph(previous, "Undid the last pipeline change.");
+  }
+
+  function redoGraph() {
+    if (requestRef.current || generatingPipeline) return;
+    const next = redoRef.current.pop();
+    if (!next) return;
+    undoRef.current = [...undoRef.current.slice(-49), state.graph];
+    showHistoryGraph(next, "Redid the pipeline change.");
   }
 
   const handleUndoKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    const redo = (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey);
+    const undo = key === "z" && !event.shiftKey;
+    if (!undo && !redo) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']")) return;
-    if (requestRef.current || generatingPipeline || !canUndo) return;
+    if (requestRef.current || generatingPipeline || (undo ? !canUndo : !canRedo)) return;
     event.preventDefault();
-    undoGraph();
+    if (undo) undoGraph(); else redoGraph();
   });
 
   useEffect(() => {
@@ -648,7 +677,7 @@ export function PipelineStudio() {
             onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
           : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} onRestore={restoreWorkspace} />
           : tab === "pipeline" ? <PipelineEditorView state={state} openTabs={openTabs} activePipeline={activePipeline} monitorPipeline={monitorChatPipeline} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
-            canUndo={canUndo} onSelectPipeline={selectPipeline} onCloseTab={closeTab} onRename={updatePipelineName} onEditDetails={() => { setSelectedId(null); setInspectorOpen(true); }}
+            canUndo={canUndo} canRedo={canRedo} onRedo={redoGraph} onSelectPipeline={selectPipeline} onCloseTab={closeTab} onRename={updatePipelineName} onEditDetails={() => { setSelectedId(null); setInspectorOpen(true); }}
             onUndo={undoGraph} onDelete={deletePipeline} onSave={savePipeline} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)}
             canvasGraph={canvasGraph} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun}
             onAddModel={() => setModelEditor("new")} onAddNode={addNode} />

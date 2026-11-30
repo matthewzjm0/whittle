@@ -22,7 +22,6 @@ Remaining work. Delete this folder once everything is done.
 
 ## Known issues
 - A loop that can be entered at two blocks (two parallel branches joining inside a retry loop) still ends in a join error when the retry re-runs only one branch. It is now the same whatever order the edges are stored in.
-- Undo has no redo.
 - Streamed (non-background) runs have no default time limit; background runs and agent runs do.
 - A run's checkpoint is rewritten after every block (whole state each time); fine at current limits, worth revisiting for very large fan-outs.
 - MCP progress notifications during `wait: true` are not covered by automated tests (manual check in `web/docs/manual-testing.md`).

@@ -19,11 +19,13 @@ type PipelineEditorViewProps = {
   generatingPipeline: boolean;
   ready: boolean;
   canUndo: boolean;
+  canRedo: boolean;
   onSelectPipeline: (pipeline: SavedPipeline) => void;
   onCloseTab: (id: string) => void;
   onRename: (name: string) => void;
   onEditDetails: () => void;
   onUndo: () => void;
+  onRedo: () => void;
   onDelete: () => void;
   onSave: () => void;
   changeGraph: (graph: PipelineGraph) => void;
@@ -40,7 +42,7 @@ type PipelineEditorViewProps = {
 };
 
 /** The Pipelines tab: open-pipeline tabs, the editor toolbar and the canvas. */
-export function PipelineEditorView({ state, openTabs, activePipeline, monitorPipeline, busy, generatingPipeline, ready, canUndo, onSelectPipeline, onCloseTab, onRename, onEditDetails, onUndo, onDelete, onSave, changeGraph, onDeselect,
+export function PipelineEditorView({ state, openTabs, activePipeline, monitorPipeline, busy, generatingPipeline, ready, canUndo, canRedo, onSelectPipeline, onCloseTab, onRename, onEditDetails, onUndo, onRedo, onDelete, onSave, changeGraph, onDeselect,
   canvasGraph, selectedId, onSelect, activeNodeId, nodeStatuses, outputs, runStats, onAddModel, onAddNode }: PipelineEditorViewProps) {
   return <>
     {!monitorPipeline && <div className={s.pipelineTabs} role="tablist" aria-label="Open pipelines">
@@ -60,6 +62,7 @@ export function PipelineEditorView({ state, openTabs, activePipeline, monitorPip
           <button type="button" className={s.pipelineDescription} onClick={onEditDetails} title="Edit the description and example input">{activePipeline?.description || "Add a description so agents know when to use this pipeline"}</button></div>}
       <div className={s.toolbarActions}>
         <button className={s.ghostButton} disabled={busy || generatingPipeline || !canUndo} onClick={onUndo} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
+        <button className={s.ghostButton} disabled={busy || generatingPipeline || !canRedo} onClick={onRedo} title="Redo the change you undid (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
         <button className={s.ghostButton} disabled={busy || generatingPipeline || !ready} title="Replace this pipeline's blocks with an empty Start-to-Output graph" onClick={() => { if (window.confirm("Reset this pipeline to an empty Start-to-Output graph? Models and conversations will be kept.")) { changeGraph(defaultGraph()); onDeselect(); } }}>Reset</button>
         <button className={s.deletePipelineButton} disabled={busy || generatingPipeline || !ready || state.pipelines.length <= 1} onClick={onDelete} title="Delete this pipeline">Delete pipeline</button>
         <button className={isPipelineSaved(activePipeline) ? s.ghostButton : s.primaryButton} disabled={busy || generatingPipeline || !ready} onClick={onSave} title="Save so this pipeline can run in Chat">Save</button>
