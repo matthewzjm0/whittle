@@ -983,11 +983,9 @@ export function PipelineStudio() {
                 : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={!!busy} onChange={(e) => updatePipelineName(e.target.value)} /></div>}
               <div className={s.toolbarActions}>
                 <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !canUndo} onClick={undoGraph} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} onClick={savePipeline}>Save</button>
-                <button className={s.deletePipelineButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length <= 1} onClick={deletePipeline}>Delete</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} onClick={() => { if (window.confirm("Reset this pipeline? Models and conversations will be kept.")) { changeGraph(defaultGraph()); setSelectedId(null); } }}>Reset</button>
+                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} title="Replace this pipeline's blocks with an empty Start-to-Output graph" onClick={() => { if (window.confirm("Reset this pipeline to an empty Start-to-Output graph? Models and conversations will be kept.")) { changeGraph(defaultGraph()); setSelectedId(null); } }}>Reset</button>
+                <button className={s.deletePipelineButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length <= 1} onClick={deletePipeline} title="Delete this pipeline">Delete pipeline</button>
+                <button className={isPipelineSaved(activePipeline) ? s.ghostButton : s.primaryButton} disabled={!!busy || generatingPipeline || !ready} onClick={savePipeline} title="Save so this pipeline can run in Chat">Save</button>
               </div>
             </div>
             <PipelineCanvas graph={canvasGraph} models={state.models} customBlocks={state.customBlocks} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} onChange={changeGraph} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun} disabled={!!busy || generatingPipeline || !ready} onAddModel={() => setModelEditor("new")} onAddNode={addNode} />

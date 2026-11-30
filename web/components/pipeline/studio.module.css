@@ -55,7 +55,7 @@
 .savedPipeline strong { font-size: 11px; font-weight: 550; }
 .savedPipeline small { margin-top: 3px; font-size: 9px; color: var(--text-faint); }
 .pipelineListActions { display: flex; gap: 6px; margin-top: 8px; }
-.pipelineListActions button { flex: 1; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: #b9b9c0; padding: 7px 4px; font-size: 9px !important; }
+.pipelineListActions button { flex: 1; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: #b9b9c0; padding: 7px 4px; font-size: 11px !important; }
 .pipelineListActions button:hover:not(:disabled) { border-color: #5c5c64; color: var(--text); }
 .paletteItem { display: flex; align-items: center; gap: 10px; padding: 11px 9px; text-align: left; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface); }
 .paletteItem:hover { border-color: var(--line-strong); background: var(--surface-2); }
