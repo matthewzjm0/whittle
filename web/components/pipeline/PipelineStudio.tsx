@@ -18,7 +18,8 @@ import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { ArtifactPanel } from "./ArtifactPanel";
-import { RunHistory } from "./RunHistory";
+import { RunsView } from "./RunsView";
+import { SettingsView } from "./SettingsView";
 import { saveArtifact } from "./artifact-state";
 import { extractHtmlDocument } from "./html-preview";
 import type { GeneratedPipeline } from "./pipeline-generator";
@@ -26,7 +27,7 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY, PIPELINE_TEXT_LIMITS } from "./studio-state";
+import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY, PIPELINE_TEXT_LIMITS } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
@@ -34,8 +35,8 @@ import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
-import type { ChatMessage, Conversation, PendingRun, SavedPipeline, StudioState } from "./studio-state";
-import { BLOCKS, customBlockKind, customBlockSummary, pipelineSearchText, positiveNumber, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY, workspaceSecrets } from "./studio-helpers";
+import type { ChatMessage, Conversation, PendingRun, SavedPipeline } from "./studio-state";
+import { BLOCKS, customBlockKind, customBlockSummary, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY, workspaceSecrets } from "./studio-helpers";
 import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
 
@@ -1003,62 +1004,6 @@ export function PipelineStudio() {
   const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
   const leaderPool = selectedNode?.leaderPool ?? [];
   const workerPool = selectedNode?.workerPool ?? [];
-  function updateRunSettings(patch: Partial<StudioState["runSettings"]>) {
-    setState((previous) => {
-      const next: Record<string, unknown> = { ...previous.runSettings, ...patch };
-      for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
-      return { ...previous, runSettings: next as StudioState["runSettings"] };
-    });
-  }
-
-  async function setBrowserNotifications(enabled: boolean) {
-    if (!enabled) { updateRunSettings({ notifyBrowser: false }); return; }
-    if (typeof Notification === "undefined") { setError("This browser does not support notifications."); return; }
-    const permission = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
-    if (permission !== "granted") { setError("Notifications are blocked for this site. Allow them in the browser's site settings to use this option."); return; }
-    updateRunSettings({ notifyBrowser: true });
-  }
-
-  const settingsFields = <>
-    <Field label="Max retries per Check" hint={`Maximum retries after a failed check (up to ${LIMITS.checkRetries}).`}>
-      <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={!!busy}
-        onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
-    </Field>
-    <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
-    <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={!!busy}
-      onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
-    <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
-    <fieldset className={s.settingsGroup} aria-label="Background runs">
-      <legend>Background runs</legend>
-      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={!!busy}
-        onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
-      <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder. The limits below apply to every pipeline run, in the background or not.</small>
-      <Field label="Run cost limit (USD)" hint="Stops a run once its cost reaches this. Needs provider-reported cost or per-token prices on each model; otherwise the run stops at its first model call. Leave empty for no limit.">
-        <input type="number" min={0.01} step={0.01} max={RUN_SETTING_LIMITS.maxCostUsd} placeholder="No limit" value={state.runSettings.maxCostUsd ?? ""} disabled={!!busy}
-          onChange={(event) => updateRunSettings({ maxCostUsd: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxCostUsd, false) })} />
-      </Field>
-      <Field label="Run model-call limit" hint={`Stops a run before it makes more model calls than this (up to ${LIMITS.pipelineModelCalls}).`}>
-        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxModelCalls} placeholder="No limit" value={state.runSettings.maxModelCalls ?? ""} disabled={!!busy}
-          onChange={(event) => updateRunSettings({ maxModelCalls: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxModelCalls, true) })} />
-      </Field>
-      <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Useful for overnight loops.">
-        <input type="number" min={1} max={RUN_SETTING_LIMITS.maxDurationMinutes} placeholder="No limit" value={state.runSettings.maxDurationMinutes ?? ""} disabled={!!busy}
-          onChange={(event) => updateRunSettings({ maxDurationMinutes: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxDurationMinutes, true) })} />
-      </Field>
-      <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser.">
-        <input type="url" inputMode="url" placeholder="https://..." maxLength={2048} value={state.runSettings.webhookUrl ?? ""} disabled={!!busy}
-          onChange={(event) => updateRunSettings({ webhookUrl: event.target.value.trim() || undefined })} />
-      </Field>
-      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.notifyBrowser} disabled={!!busy}
-        onChange={(event) => { void setBrowserNotifications(event.target.checked); }} /> Browser notification when a background run finishes</label>
-    </fieldset>
-    <details><summary>Advanced</summary>
-    <Field label="Output token reservation" hint="Auto reserves up to 4096 tokens per pipeline call (at most half the model window), or 512 for Minimal / 4096 for Detailed direct chat, clamped to estimated remaining context. Longer pipeline outputs can increase costs. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
-    <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
-    {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
-    </details>
-  </>;
-
   return (
     <div className={s.studio}>
       <header className={s.header}>
@@ -1166,24 +1111,10 @@ export function PipelineStudio() {
         </aside>
 
         <main className={s.main}>
-          {tab === "runs" ? <>
-            <div className={s.pageToolbar}>
-              <div><span className={s.eyebrow}>BACKGROUND RUNS</span><h1>Run history</h1></div>
-            </div>
-            <RunHistory hasConversation={(id) => state.conversations.some((c) => c.id === id)}
-              onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }}
-              canResume={(run) => !!run.conversationId && state.conversations.some((c) => c.id === run.conversationId) && state.pipelines.some((p) => p.id === run.pipelineId)}
-              onResume={resumeFromHistory} />
-          </> : tab === "settings" ? <>
-            <div className={s.pageToolbar}>
-              <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
-            </div>
-            <div className={s.settingsScroll}>
-              <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPage}`} aria-label="Global run settings">
-                {settingsFields}
-              </fieldset>
-            </div>
-          </> : tab === "pipeline" ? <>
+          {tab === "runs" ? <RunsView state={state} onResume={resumeFromHistory}
+            onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
+          : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} />
+          : tab === "pipeline" ? <>
             {!monitorChatPipeline && <div className={s.pipelineTabs} role="tablist" aria-label="Open pipelines">
               {openTabs.map((pipeline) => <div key={pipeline.id} className={`${s.pipelineTab} ${pipeline.id === state.activePipelineId ? s.pipelineTabActive : ""}`}>
                 <button role="tab" aria-selected={pipeline.id === state.activePipelineId} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)} title={pipeline.description ? `${pipeline.name || "Untitled pipeline"}: ${pipeline.description}` : pipeline.name || "Untitled pipeline"}>
