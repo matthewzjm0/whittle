@@ -16,6 +16,11 @@ import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { RunsView } from "./RunsView";
 import { PipelineInspector } from "./PipelineInspector";
+import { PipelineLibrary } from "./PipelineLibrary";
+import { BlockPalette } from "./BlockPalette";
+import { CustomBlockLibrary } from "./CustomBlockLibrary";
+import { ModelLibrary } from "./ModelLibrary";
+import { ConversationList } from "./ConversationList";
 import { usePipelineSharing } from "./usePipelineSharing";
 import { PipelineEditorView } from "./PipelineEditorView";
 import { ChatView } from "./ChatView";
@@ -30,13 +35,11 @@ import {
 } from "./response-settings";
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
-import { PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
-import { findShareCode } from "./pipeline-pack";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
 import type { ChatMessage, Conversation, PendingRun, SavedPipeline } from "./studio-state";
-import { BLOCKS, customBlockKind, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY } from "./studio-helpers";
+import { BLOCKS, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY } from "./studio-helpers";
 import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
 
@@ -159,10 +162,6 @@ export function PipelineStudio() {
   const activePipeline = state.pipelines.find((pipeline) => pipeline.id === state.activePipelineId) ?? state.pipelines[0];
   const openTabs = withTabs(state.openPipelineIds, [state.activePipelineId])
     .map((id) => state.pipelines.find((pipeline) => pipeline.id === id)).filter((pipeline): pipeline is SavedPipeline => !!pipeline);
-  const pipelineQuery = pipelineSearch.trim().toLowerCase();
-  const listedPipelines = state.pipelines
-    .filter((pipeline) => (!starredOnly || pipeline.starred) && (!pipelineQuery || pipelineSearchText(pipeline, state.customBlocks).includes(pipelineQuery)))
-    .sort((a, b) => Number(!!b.starred) - Number(!!a.starred));
   const chatPipeline = state.pipelines.find((pipeline) => pipeline.id === conversation?.pipelineId);
   const chatUsesPipeline = !!conversation?.pipelineId;
   const chatPipelineUnsaved = chatUsesPipeline && !!chatPipeline && !isPipelineSaved(chatPipeline);
@@ -208,7 +207,6 @@ export function PipelineStudio() {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "end" }); }, [conversation?.id, conversation?.messages.length, busy]);
 
-  const pipelineImportRef = useRef<HTMLInputElement>(null);
   const sharing = usePipelineSharing({ state, setState, busy: !!busy, activePipeline, setError, setStatus, clearUndo,
     onOpened: () => { setSelectedId(null); setNodeStatuses({}); setOutputs({}); setSidebarOpen(false); setTab("pipeline"); } });
 
@@ -881,76 +879,17 @@ export function PipelineStudio() {
               selectPipeline(unsaved);
             }} />
             </>}
-            <div className={s.pipelineLibrary}>
-              <div className={s.sectionTitle}>Pipelines <span>{state.pipelines.length}</span></div>
-              <div className={s.pipelineSearch}>
-                <input aria-label="Search pipelines" placeholder="Search names, blocks, prompts..." value={pipelineSearch} onChange={(e) => setPipelineSearch(e.target.value)} />
-                <button type="button" aria-pressed={starredOnly} aria-label="Show starred pipelines only" title="Show starred pipelines only" onClick={() => setStarredOnly((on) => !on)}>{starredOnly ? "\u2605" : "\u2606"}</button>
-              </div>
-              <div className={s.savedPipelineList}>{listedPipelines.map((pipeline) => <div key={pipeline.id} className={s.savedPipelineRow}>
-                <button className={`${s.savedPipeline} ${pipeline.id === (monitorChatPipeline?.id ?? state.activePipelineId) ? s.savedPipelineActive : ""}`} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)}>
-                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.description || `${pipeline.graph.nodes.filter((node) => node.type === "model").length} model · ${pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom · ${pipeline.graph.nodes.length} blocks`}</small>
-                </button>
-                <button type="button" className={`${s.starButton} ${pipeline.starred ? s.starred : ""}`} aria-pressed={!!pipeline.starred} aria-label={`${pipeline.starred ? "Unstar" : "Star"} ${pipeline.name || "Untitled pipeline"}`} onClick={() => toggleStar(pipeline.id)}>{pipeline.starred ? "\u2605" : "\u2606"}</button>
-              </div>)}
-              {listedPipelines.length === 0 && <p className={s.emptyNote}>{starredOnly && !pipelineQuery ? "No starred pipelines yet. Click a star to keep a pipeline at the top." : "No pipelines match this search."}</p>}</div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={sharing.exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void sharing.copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button><button disabled={!!busy || generatingPipeline || !ready} aria-expanded={sharing.shareOpen} onClick={() => sharing.setShareOpen((open) => !open)} title="Copy a compact share code, optionally password-encrypted">Share code</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void sharing.publishToAgents()} title="Save this pipeline into the server's library so agents (Claude Code, OpenCode, others) can find and run it through MCP">Publish to agents</button></div>
-              {sharing.shareOpen && <div className={s.pastePanel}>
-                <input type="password" aria-label="Share code password" placeholder="Optional password (6+ characters) to encrypt" value={sharing.sharePassword} onChange={(e) => sharing.setSharePassword(e.target.value)} autoComplete="new-password" />
-                <div className={s.pipelineListActions}><button disabled={!!busy || (sharing.sharePassword.length > 0 && sharing.sharePassword.length < 6)} onClick={() => void sharing.copyShareCode()}>{sharing.sharePassword ? "Copy encrypted code" : "Copy share code"}</button><button onClick={() => { sharing.setShareOpen(false); sharing.setSharePassword(""); }}>Cancel</button></div>
-              </div>}
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json, .md or .txt file">Import pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} aria-expanded={sharing.pasteOpen} onClick={() => sharing.setPasteOpen((open) => !open)} title="Paste a shared pipeline (text or JSON)">Paste pipeline</button></div>
-              {sharing.pasteOpen && <div className={s.pastePanel}>
-                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline: the whole message, a share code, or its JSON" value={sharing.pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => sharing.setPasteText(e.target.value)} rows={5} />
-                {findShareCode(sharing.pasteText)?.encrypted && <input type="password" aria-label="Pasted share code password" placeholder="Password for this share code" value={sharing.pastePassword} onChange={(e) => sharing.setPastePassword(e.target.value)} autoComplete="off" />}
-                <div className={s.pipelineListActions}><button disabled={!sharing.pasteText.trim() || !!busy} onClick={() => void sharing.importPasted()}>Import pasted pipeline</button><button onClick={() => { sharing.setPasteOpen(false); sharing.setPasteText(""); sharing.setPastePassword(""); }}>Cancel</button></div>
-              </div>}
-              <input ref={pipelineImportRef} type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void sharing.importPipeline(file); }} />
-            </div>
-            <p className={s.sidebarHint}>Click to add. Drag onto the canvas to place.</p>
-            <div className={s.blockList}>{BLOCKS.map((block) => <button key={block.type} className={s.paletteItem} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline}
-              onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: block.type }))} onClick={() => addNode(block.type)}>
-              <span className={`${s.blockMark} ${s[block.type]}`}>{block.mark}</span><span><strong>{block.label}</strong><small>{block.detail}</small></span><span className={s.plus}>+</span>
-            </button>)}</div>
-            <div className={s.customBlockLibrary}>
-              <div className={s.sectionTitle}>Custom blocks <span>{state.customBlocks.length}</span></div>
-              <p className={s.customBlockHint}>Build reusable model, text, math, API, or cost steps. Model prompts do not browse automatically; HTTP blocks call only the API you configure.</p>
-              {state.customBlocks.map((block) => <div className={s.customBlockRow} key={block.id}>
-                <button className={s.customBlockAdd} title={`Add ${block.name} block`} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "custom", customBlockId: block.id, label: block.name }))} onClick={() => addCustomBlock(block)}>
-                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "check" ? "CHK" : block.action.kind === "http" ? "API" : block.action.kind === "fetch" ? "GET" : block.action.kind === "search" ? "WEB" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
-                </button>
-                <button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit custom block ${block.name}`} onClick={() => setCustomBlockEditor(block.id)}>Edit</button>
-              </div>)}
-              {state.customBlocks.length === 0 && <p className={s.emptyNote}>No custom steps yet. Create a model, text, math, HTTP, or cost block.</p>}
-              <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.customBlocks.length >= 64} onClick={() => setCustomBlockEditor("new")}>+ Create custom block</button>
-            </div>
+            <PipelineLibrary state={state} activeId={monitorChatPipeline?.id ?? state.activePipelineId} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
+              pipelineSearch={pipelineSearch} setPipelineSearch={setPipelineSearch} starredOnly={starredOnly} setStarredOnly={setStarredOnly}
+              onSelect={selectPipeline} onToggleStar={toggleStar} onCreate={createPipeline} sharing={sharing} />
+            <BlockPalette busy={!!busy} generatingPipeline={generatingPipeline} onAdd={(type) => addNode(type)} />
+            <CustomBlockLibrary customBlocks={state.customBlocks} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} onAdd={addCustomBlock} onEdit={setCustomBlockEditor} onCreate={() => setCustomBlockEditor("new")} />
           </> : tab === "settings" || tab === "runs" ? null : <>
-            <button className={s.newChat} disabled={!!busy || !ready} onClick={createConversation}>+ New conversation</button>
-            <input className={s.search} aria-label="Search conversations" placeholder="Search conversations..." value={search} onChange={(e) => setSearch(e.target.value)} />
-            <div className={s.conversationList}>
-              {state.conversations.filter((c) => `${c.title} ${c.messages.map((m) => m.content).join(" ")}`.toLowerCase().includes(search.toLowerCase())).map((c) => <div key={c.id} className={`${s.conversationRow} ${c.id === conversation?.id ? s.activeConversation : ""}`}>
-                <button disabled={!!busy} onClick={() => { setState((p) => ({ ...p, activeConversationId: c.id })); setDraft(""); setError(""); setSidebarOpen(false); }}><strong>{c.title}</strong><small>{c.messages.length} messages</small></button>
-                <button className={s.deleteChat} disabled={!!busy} aria-label={`Delete ${c.title}`} onClick={() => {
-                  if (!window.confirm(`Delete "${c.title}" and its messages?`)) return;
-                  setState((p) => ({ ...p, conversations: p.conversations.filter((item) => item.id !== c.id), activeConversationId: p.activeConversationId === c.id ? p.conversations.find((item) => item.id !== c.id)?.id ?? null : p.activeConversationId }));
-                }}>&times;</button>
-              </div>)}
-              {state.conversations.length === 0 && <p className={s.emptyNote}>Your conversations will appear here. Saved in this browser only.</p>}
-            </div>
+            <ConversationList state={state} setState={setState} conversation={conversation} busy={!!busy} ready={ready} search={search} setSearch={setSearch} onCreate={createConversation}
+              onOpen={(id) => { setState((p) => ({ ...p, activeConversationId: id })); setDraft(""); setError(""); setSidebarOpen(false); }} />
           </>}
-          <div className={s.modelLibrary}>
-            <div className={s.sectionTitle}>Your models <span>{state.models.length}</span></div>
-            {state.models.map((model) => <div key={model.id} className={s.modelRow}>
-              <button disabled={!!busy || generatingPipeline} draggable={tab === "pipeline" && !busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "model", modelId: model.id }))}
-                onClick={() => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} title={tab === "pipeline" ? `Add ${model.name} block` : `Use ${model.name} directly`}>
-                <span className={`${s.blockMark} ${s.model}`}>AI</span><span><strong>{model.name}</strong><small>{model.model}</small></span>
-              </button><button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit ${model.name}`} onClick={() => setModelEditor(model.id)}>...</button>
-            </div>)}
-            {state.models.length === 0 && <p className={s.emptyNote}>No built-in models. Connect the models you want to use.</p>}
-            <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
-          </div>
+          <ModelLibrary models={state.models} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} pipelineTab={tab === "pipeline"} onEdit={setModelEditor} onAdd={() => setModelEditor("new")}
+            onUse={(model) => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} />
           <div className={s.storageActions}><span>Autosaved locally</span></div>
         </aside>
 
