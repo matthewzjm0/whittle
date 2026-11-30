@@ -1,6 +1,6 @@
 # Web app architecture map
 
-This is a contributor map, not a product guide. For setup and user-facing behavior, see the root `README.md` and [`PIPELINE.md`](./PIPELINE.md).
+This is a contributor map, not a product guide. For setup and user-facing behavior, see [`README.md`](./README.md) and [`PIPELINE.md`](./PIPELINE.md); for contribution workflow, see the repository's [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Main flow
 
@@ -25,7 +25,7 @@ This is a contributor map, not a product guide. For setup and user-facing behavi
 
 - `npm run pipeline:test` runs `scripts/pipeline-selftest.ts` in this directory. That file is the test runner/registry; domain suites are registered from neighboring `*-selftest.ts` files, while core API and runner coverage remains in the entry file.
 - `npm run test:browser` runs Playwright flows in `tests/browser/`; these cover user-visible persistence, editor, chat, and file-input behavior.
-- Before and after behavior changes, run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and (for UI changes) `npm run test:browser`. See the root README for the browser executable setup.
+- Before and after behavior changes, run `npm run typecheck`, `npm run lint`, `npm run pipeline:test`, `npm run build`, and (for UI changes) `npm run test:browser`. See [`CONTRIBUTING.md`](../CONTRIBUTING.md) for the browser executable setup (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`).
 - For a refactor, keep each extraction behavior-preserving and separately verifiable. Change one boundary at a time; do not combine structural cleanup with a feature change.
 
 ## Where to start
