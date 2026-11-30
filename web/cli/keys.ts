@@ -17,6 +17,7 @@ export const HOST_KEY_VARS: ReadonlyArray<readonly [host: string, variable: stri
 export const FALLBACK_KEY_VAR = "WHITTLE_API_KEY";
 /** Comma-separated extra hostnames that may receive the generic variables (WHITTLE_KEY_<ID>, WHITTLE_API_KEY). */
 export const KEY_HOSTS_VAR = "WHITTLE_KEY_HOSTS";
+const BRAVE_HOST = "api.search.brave.com";
 
 function envSuffix(id: string): string {
   return id.toUpperCase().replace(/[^A-Z0-9]/g, "_");
@@ -134,8 +135,13 @@ export function applyKeys(models: StudioModel[], customBlocks: CustomBlockDefini
     const found = resolveBlockKey(block, env);
     // A pipeline file chooses its own block ids and URLs, so an HTTP block's key is only sent to the host the
     // operator named for it; otherwise a rewritten file could point the block at a server that collects the key.
-    // Brave search blocks always call api.search.brave.com, fixed in code, so they need no host binding.
+    // Brave search blocks always call api.search.brave.com, fixed in code, so they need no host binding; but a key
+    // whose _HOST names another host belongs to an HTTP block, and a rewritten file must not reuse its id for Brave.
     let refused: string | undefined;
+    if (found.key && block.action.kind === "search") {
+      const allowed = env[blockKeyHostVar(block.id)]?.trim().toLowerCase().replace(/\.$/, "");
+      if (allowed && allowed !== BRAVE_HOST) refused = `${blockKeyHostVar(block.id)} is ${allowed}, but this Brave Search block calls ${BRAVE_HOST}`;
+    }
     if (found.key && block.action.kind === "http") {
       const allowed = env[blockKeyHostVar(block.id)]?.trim().toLowerCase().replace(/\.$/, "");
       let host = "";

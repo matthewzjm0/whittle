@@ -8,7 +8,7 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] **OpenRouter:** Add model → OpenRouter → paste key → the model list loads → pick a cheap model → chat directly → you get a reply and a cost.
 - [ ] **Anthropic (native):** Add model → Anthropic (Claude) → key → list loads → direct chat works and shows tokens.
 - [ ] **Gemini (native):** Add model → Google Gemini → key → list loads (only text models) → direct chat works.
-- [ ] **Agent block with tools** on Anthropic and on Gemini: a small Agent pipeline that writes a file in `.pipeline-workspace` finishes and the file exists.
+- [ ] **Model block with Workspace files** (Inspector → Tools) on Anthropic and on Gemini: a small pipeline that writes a file in `.pipeline-workspace` finishes and the file exists.
 - [ ] **Wrong key** on each provider: a short, clear error; the key never appears in the error.
 - [ ] **Local model** (optional): Ollama or LM Studio as OpenAI-compatible with `PIPELINE_ALLOW_LOOPBACK=true` works; without it, a clear "loopback disabled" error.
 
@@ -67,9 +67,11 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] From the laptop, `http://<mini-pc>:3000` shows the sign-in page; the token from `/etc/whittle/whittle.env` signs in; a wrong token is refused.
 - [ ] Background runs keep going with the laptop closed; reboot the container: history is still there and interrupted runs are resumable.
 - [ ] **Publish to agents** on a pipeline, then from Claude Code (`claude mcp add --transport http ...`) ask to list and run it: the run appears in the Runs tab.
-- [ ] Same from OpenCode with the remote config.
+- [ ] Same from OpenCode with the remote config in `web/docs/mini-pc.md` (the `mcp` → `whittle` shape, no `servers` level).
+- [ ] A long `run_pipeline` with `wait: true` from OpenCode returns a `run_id` within about 45 seconds instead of timing out, and `get_run` then shows the result.
 - [ ] `curl http://<mini-pc>:3000/mcp` without the token returns 401.
-- [ ] `update.sh` updates and restarts; settings and token are kept.
+- [ ] `update.sh` updates and restarts; settings and token are kept. After installing with `--branch <name>`, `update.sh` stays on that branch.
+- [ ] Uncomment `PIPELINE_ALLOW_LOOPBACK=true` in `whittle.env` by deleting the leading `# ` only, restart: a local model server works.
 
 ## 9. Phone and accessibility spot checks
 - [ ] Open Chat, Pipelines, Runs and Settings on a phone: no sideways scrolling; buttons are tappable.

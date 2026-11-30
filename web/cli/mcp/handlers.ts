@@ -41,7 +41,13 @@ export type McpConfig = {
   agentTools: boolean;
 };
 
-export const MCP_DEFAULTS = { maxModelCalls: 50, maxDurationMs: 30 * 60_000, maxWaitMs: 120_000, maxWaitCeilingMs: 30 * 60_000 } as const;
+/**
+ * maxWaitMs stays under the 60-second request timeout many MCP clients use (OpenCode, the MCP SDK default), so a
+ * waiting call returns its run_id instead of timing out while the run goes on; progress is also reported while waiting.
+ */
+export const MCP_DEFAULTS = { maxModelCalls: 50, maxDurationMs: 30 * 60_000, maxWaitMs: 45_000, maxWaitCeilingMs: 30 * 60_000 } as const;
+/** How often a waiting run_pipeline call reports progress (clients that support it reset their timeout on each). */
+export const MCP_PROGRESS_INTERVAL_MS = 10_000;
 
 /** Reads WHITTLE_MCP_* settings. Values are validated and never exceed the runner's hard limits. */
 export function mcpConfigFromEnv(env: Env): McpConfig {
@@ -109,6 +115,17 @@ function clip(text: string | undefined, max: number): string | undefined {
 }
 
 
+/**
+ * Whether a max_cost_usd cap can work: every model either has per-token prices in the file or is served by OpenRouter,
+ * which reports the cost of each call. Otherwise a run with a cost cap stops at its first model call.
+ */
+export function costLimitSupported(pipeline: ParsedPipelineFile): boolean {
+  return pipeline.models.every((model) => {
+    if (model.inputCostPerMillion !== undefined || model.outputCostPerMillion !== undefined) return true;
+    try { return new URL(model.baseUrl).hostname === "openrouter.ai"; } catch { return false; }
+  });
+}
+
 export function createMcpHandlers(context: McpContext) {
   const now = context.now ?? Date.now;
   let tools: Promise<AgentTools | undefined> | undefined;
@@ -120,6 +137,15 @@ export function createMcpHandlers(context: McpContext) {
     now,
   });
   const names = new Map<string, string>();
+
+  async function settledWithin(id: string, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([manager.settled(id), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   async function root(): Promise<string> {
     try {
@@ -197,6 +223,7 @@ export function createMcpHandlers(context: McpContext) {
       http_blocks: report.httpBlocks,
       models: report.models.map((model) => ({ name: model.name, model: model.model, host: model.host, key_available: model.keyAvailable })),
       keys_available: report.keysAvailable,
+      ...(pipeline ? { cost_limit_supported: costLimitSupported(pipeline) } : {}),
     };
   }
 
@@ -336,7 +363,7 @@ export function createMcpHandlers(context: McpContext) {
     return { file, pipeline, report, summary };
   }
 
-  async function run(argsValue: unknown) {
+  async function run(argsValue: unknown, options: { onWaitProgress?: (elapsedMs: number) => void | Promise<void> } = {}) {
     const args = record(argsValue);
     if (args.input !== undefined && typeof args.input !== "string") throw new McpToolError("input must be a string.");
     if (typeof args.input === "string" && args.input.length > LIMITS.inputChars) throw new McpToolError(`input is longer than ${LIMITS.inputChars} characters.`);
@@ -349,11 +376,19 @@ export function createMcpHandlers(context: McpContext) {
     labelsByRun.set(summary.id, new Map(pipeline.graph.nodes.map((node) => [node.id, node.label || node.type])));
     if (args.wait === true) {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        manager.settled(summary.id),
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, context.config.maxWaitMs); }),
-      ]);
-      if (timer) clearTimeout(timer);
+      const started = now();
+      const ticker = options.onWaitProgress
+        ? setInterval(() => { void Promise.resolve(options.onWaitProgress!(now() - started)).catch(() => {}); }, MCP_PROGRESS_INTERVAL_MS)
+        : undefined;
+      try {
+        await Promise.race([
+          manager.settled(summary.id),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, context.config.maxWaitMs); }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (ticker) clearInterval(ticker);
+      }
       const result = snapshot(summary.id);
       return result.status === "running"
         ? { ...result, note: `Still running after ${context.config.maxWaitMs / 1000}s. Poll get_run with this run_id.` }
@@ -370,7 +405,8 @@ export function createMcpHandlers(context: McpContext) {
     const id = runId(record(args).run_id);
     if (!manager.get(id)) throw new McpToolError("Unknown run_id. Runs are kept in memory until the MCP server stops.");
     const stopping = manager.stop(id);
-    if (stopping) await manager.settled(id);
+    // A provider call can take up to its timeout to notice the stop; report back after a bounded wait either way.
+    if (stopping) await settledWithin(id, 10_000);
     return { ...snapshot(id), stop_requested: stopping };
   }
 
@@ -412,7 +448,7 @@ export function createMcpHandlers(context: McpContext) {
   async function shutdown() {
     const running = manager.list().filter((item) => item.status === "running").map((item) => item.id);
     for (const id of running) manager.stop(id);
-    await Promise.all(running.map((id) => manager.settled(id)));
+    await Promise.all(running.map((id) => settledWithin(id, 10_000)));
   }
 
   return { listPipelines, validatePipeline: validate, runPipeline: run, startLibraryRun, getRun, stopRun, savePipeline, getPipeline, shutdown };

@@ -79,7 +79,7 @@ export function registerMcpTests(test: Test) {
   });
 
   test("mcp config applies safe defaults and validates overrides", () => {
-    assert.deepEqual(mcpConfigFromEnv({}), { defaultMaxModelCalls: 50, defaultMaxDurationMs: 1_800_000, maxWaitMs: 120_000, agentTools: false });
+    assert.deepEqual(mcpConfigFromEnv({}), { defaultMaxModelCalls: 50, defaultMaxDurationMs: 1_800_000, maxWaitMs: 45_000, agentTools: false });
     assert.deepEqual(
       mcpConfigFromEnv({ WHITTLE_MCP_MAX_CALLS: "10", WHITTLE_MCP_MAX_TIME: "2h", WHITTLE_MCP_MAX_COST: "1.5", WHITTLE_MCP_WAIT_TIMEOUT: "30s", WHITTLE_ALLOW_AGENT_TOOLS: "true" }),
       { defaultMaxModelCalls: 10, defaultMaxDurationMs: 7_200_000, defaultMaxCostUsd: 1.5, maxWaitMs: 30_000, agentTools: true },

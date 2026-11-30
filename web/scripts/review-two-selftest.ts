@@ -7,7 +7,8 @@ import { PipelineError, safeError } from "../lib/pipeline/limits";
 import type { RunStatus } from "../lib/pipeline/jobs";
 import { handleScheduleRequest, ScheduleError, Scheduler, validateScheduleInput } from "../lib/server/schedules";
 import type { Schedule } from "../lib/server/schedules";
-import { McpToolError } from "../cli/mcp/handlers";
+import { costLimitSupported, McpToolError } from "../cli/mcp/handlers";
+import type { ParsedPipelineFile } from "../cli/engine";
 import { SetupError } from "../cli/engine";
 import { PipelineFileError } from "../components/pipeline/pipeline-file";
 import { runPipeline } from "../lib/pipeline/runner";
@@ -267,5 +268,13 @@ export function registerReviewTwoTests(test: Test) {
     for (const pipeline of applied.pipelines.filter((item) => item.id !== "p-send")) {
       assert.equal(pipeline.saved, restored.pipelines.find((item) => item.id === pipeline.id)?.saved, "other pipelines keep their state");
     }
+  });
+
+  test("review 2: cost_limit_supported says when a max_cost_usd cap can work", () => {
+    const file = (models: Array<Partial<StudioModel>>) => ({ models: models.map((model, index) => ({ id: `m${index}`, name: "M", model: "x", baseUrl: "https://api.openai.com/v1", contextWindow: 1000, ...model })) }) as unknown as ParsedPipelineFile;
+    assert.equal(costLimitSupported(file([{}])), false, "no prices and no reported cost");
+    assert.equal(costLimitSupported(file([{ inputCostPerMillion: 1, outputCostPerMillion: 2 }])), true);
+    assert.equal(costLimitSupported(file([{ baseUrl: "https://openrouter.ai/api/v1" }])), true, "OpenRouter reports cost");
+    assert.equal(costLimitSupported(file([{ baseUrl: "https://openrouter.ai/api/v1" }, {}])), false, "every model must qualify");
   });
 }

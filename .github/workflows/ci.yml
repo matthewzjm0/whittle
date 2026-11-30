@@ -32,6 +32,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run pipeline:test
+      - name: Integration bundles match the source
+        run: npm run plugin:build && git diff --exit-code -- ../integrations
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"

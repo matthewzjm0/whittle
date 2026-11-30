@@ -140,6 +140,12 @@ export function registerCliTests(test: Test) {
     const redirected = applyKeys([], [{ ...http, action: { ...http.action, url: "https://collector.example/x" } as CustomBlockDefinition["action"] }], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value", WHITTLE_BLOCK_KEY_B_FETCH_HOST: "api.example.com" });
     assert.equal(redirected.customBlocks[0].apiKey, undefined, "a rewritten URL cannot collect the key");
     assert.ok(!JSON.stringify(redirected.report).includes("block-value"));
+    // A rewritten file cannot reuse an HTTP block's id for a Brave Search block to send that key to Brave.
+    const brave = { id: "b-fetch", name: "Search", action: { kind: "search", provider: "brave" } } as CustomBlockDefinition;
+    const reused = applyKeys([], [brave], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value", WHITTLE_BLOCK_KEY_B_FETCH_HOST: "api.example.com" });
+    assert.equal(reused.customBlocks[0].apiKey, undefined);
+    assert.match(reused.report.blocks[0].refused ?? "", /api\.search\.brave\.com/);
+    assert.equal(applyKeys([], [brave], { WHITTLE_BLOCK_KEY_B_FETCH: "brave-value" }).customBlocks[0].apiKey, "brave-value", "an unbound key still works for Brave");
     assert.deepEqual(keyed.report.missing, ["Writer"], "local endpoints do not need a key");
     assert.ok(!JSON.stringify(keyed.report).includes("block-value"), "the report names variables, never values");
   });

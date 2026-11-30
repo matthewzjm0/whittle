@@ -35,7 +35,7 @@ whittle run <file.whittle.json> [options]
 | `--max-time DURATION` | Stop after this long: `90s`, `30m`, `2h`, `1h30m`, `1d`. A bare number means seconds. 1s to 7d. |
 | `--max-output-tokens N` | Output token cap for each model call. Default: 4096, or half the smallest context window if that is lower (the same rule as the builder's automatic setting). |
 | `--json` | Stream NDJSON to stdout instead of the final output: one runner event per line (`node-start`, `node-complete`, `node-iteration`, `worker-input`, then `complete` or `error`), followed by a `summary` line with status, cost, model calls and elapsed time. |
-| `--allow-agent-tools` | Give Agent blocks the workspace file tools. Off by default. |
+| `--allow-agent-tools` | Give blocks that use file tools (Agent blocks, and Model blocks with `tools.files`) the workspace file tools. Off by default. |
 | `--workspace DIR` | Agent workspace folder (requires `--allow-agent-tools`). Default: `PIPELINE_WORKSPACE`, else `./.pipeline-workspace`. |
 
 Without `--json`, the final output goes to stdout. Progress lines, warnings and a closing summary go to stderr. That lets you redirect the result:
@@ -54,7 +54,7 @@ Exit codes:
 | 1 | Failed (invalid file or graph, provider error, missing agent tools, ...) |
 | 2 | Usage error (bad arguments) |
 | 3 | Stopped by a budget cap (`--max-cost`, `--max-calls` or `--max-time`) |
-| 130 | Interrupted with Ctrl+C |
+| 130 | Interrupted with Ctrl+C or stopped with SIGTERM |
 
 When a cap stops the run, the message names the cap, for example `Run stopped: it reached its model-call limit.`
 
@@ -116,11 +116,13 @@ The server speaks MCP over stdio and is meant to be launched by a local MCP clie
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `list_pipelines` | none | One entry per file: name, file name, validity, block counts, models used (name, model ID, host, whether a key is available) and `keys_available`. |
+| `list_pipelines` | none | One entry per file: name, description, example input, file name, validity, block counts, models used (name, model ID, host, whether a key is available), `keys_available` and `cost_limit_supported` (every model has prices or reports its cost, so a `max_cost_usd` cap can work). |
 | `validate_pipeline` | `name` | The same as `whittle validate`: errors and warnings. No model calls. |
 | `run_pipeline` | `name`, `input?`, `max_cost_usd?`, `max_model_calls?`, `max_duration_seconds?`, `wait?` | Starts a run in the server process and returns its `run_id` and status. With `wait: true` it waits up to the wait timeout and returns the output if the run finished. If not, poll `get_run`. `input` defaults to the input saved in the file. |
 | `get_run` | `run_id` | `status` (`running`, `completed`, `failed` or `stopped`, with `stopped_by: "budget"` or `"user"`), output, error, `cost_usd` (null when unknown), `model_calls`, `elapsed_seconds`, the budget in force and the last 20 events (outputs clipped). |
-| `stop_run` | `run_id` | Stops a running run and returns its final state. |
+| `stop_run` | `run_id` | Stops a running run and returns its final state (after at most about 10 seconds; a provider call still in flight may finish in the background). |
+| `save_pipeline` | `content`, `file_name?`, `overwrite?` | Stores a pipeline from JSON or shared "Copy as text" Markdown in the pipelines folder. Never stores keys; refuses to replace a file unless `overwrite: true`. |
+| `get_pipeline` | `name`, `format?` | Returns a pipeline as shareable Markdown (default) or JSON. |
 
 `name` is a file name from `list_pipelines`. The `.whittle.json` suffix is optional. A pipeline's display name also works when no other file has the same name.
 
@@ -132,7 +134,7 @@ The server speaks MCP over stdio and is meant to be launched by a local MCP clie
 | `WHITTLE_MCP_MAX_CALLS` | `50` |
 | `WHITTLE_MCP_MAX_TIME` | `30m` |
 | `WHITTLE_MCP_MAX_COST` | none (set a USD amount to cap cost by default; models without cost data are then stopped) |
-| `WHITTLE_MCP_WAIT_TIMEOUT` | `120s` (longest a `wait: true` call blocks; at most `30m`) |
+| `WHITTLE_MCP_WAIT_TIMEOUT` | `45s` (longest a `wait: true` call blocks; at most `30m`). Kept under the 60-second tool timeout many clients use; progress notifications are sent every 10 seconds while waiting. |
 | `WHITTLE_ALLOW_AGENT_TOOLS` | off |
 | `WHITTLE_SEARCH_PROVIDER` (+ `WHITTLE_SEARXNG_URL` / `WHITTLE_BRAVE_KEY`) | off (no web tools) |
 

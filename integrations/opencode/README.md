@@ -12,7 +12,7 @@ git clone https://github.com/matthewzjm0/whittle
 whittle/integrations/opencode/install.sh
 ```
 
-The script copies the server, the `whittle` skill and the commands into `~/.config/opencode/` and registers the MCP server with `opencode mcp add whittle --global`. To set it up by hand instead, copy those files yourself and add the `mcp` block from [`opencode.example.jsonc`](./opencode.example.jsonc) to `~/.config/opencode/opencode.jsonc`.
+The script copies the server, the `whittle` skill and the commands into `~/.config/opencode/` and registers the MCP server with `opencode mcp add whittle -- node <path>/whittle.cjs mcp`. To set it up by hand instead, copy those files yourself and add the `mcp` block from [`opencode.example.jsonc`](./opencode.example.jsonc) to `~/.config/opencode/opencode.jsonc`, with the absolute path to `whittle.cjs` (OpenCode does not expand `~`).
 
 ## Use
 

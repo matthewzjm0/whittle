@@ -29,7 +29,7 @@ git clone --depth 1 https://github.com/matthewzjm0/whittle /root/whittle-install
 bash /root/whittle-installer/deploy/proxmox/install.sh
 ```
 
-Until the server-mode changes are merged into `main`, add `--branch <branch-name>` with the branch that has them. The script:
+To install another branch, add `--branch <branch-name>`; `update.sh` keeps following that branch. The script:
 - installs Node.js 22 (from NodeSource) if needed, creates a `whittle` system user, clones Whittle to `/opt/whittle` and builds it;
 - creates `/etc/whittle/whittle.env` with a random **access token** (readable only by root and the service);
 - installs and starts the `whittle` systemd service on port 3000.
@@ -70,7 +70,7 @@ The web app sends your model keys from the browser, as on a laptop. Runs started
 systemctl restart whittle
 ```
 
-The same file holds the default limits for agent-started runs (`WHITTLE_MCP_MAX_CALLS`, `WHITTLE_MCP_MAX_TIME`, `WHITTLE_MCP_MAX_COST`) and the opt-in switches (local model servers, Agent block tools).
+The same file holds the default limits for agent-started runs, which are also the most an agent may ask for (`WHITTLE_MCP_MAX_CALLS`, `WHITTLE_MCP_MAX_TIME`, `WHITTLE_MCP_MAX_COST`), and the opt-in switches (local model servers, file tools for agent runs). To turn a switch on, delete the `# ` at the start of its line; keep comments on their own lines.
 
 ## 4. Publish pipelines for agents
 
@@ -94,13 +94,11 @@ For the skill that teaches Claude how to use Whittle, copy [`integrations/claude
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "servers": {
-      "whittle": {
-        "type": "remote",
-        "url": "http://<mini-pc>:3000/mcp",
-        "oauth": false,
-        "headers": { "Authorization": "Bearer {env:WHITTLE_TOKEN}" }
-      }
+    "whittle": {
+      "type": "remote",
+      "url": "http://<mini-pc>:3000/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:WHITTLE_TOKEN}" }
     }
   }
 }
@@ -126,7 +124,7 @@ To run a pipeline every morning at 7, open the **Runs** tab → **Schedules** �
 | --- | --- |
 | Status / logs | `systemctl status whittle` · `journalctl -u whittle -f` |
 | Restart after editing settings | `systemctl restart whittle` |
-| Update to the latest code | `bash /opt/whittle/deploy/proxmox/update.sh` |
+| Update to the latest code | `bash /opt/whittle/deploy/proxmox/update.sh` (stops the service while it builds; if the build fails, it rebuilds and restarts the previous version) |
 | Change the token (signs everyone out) | edit `WHITTLE_ACCESS_TOKEN` in `/etc/whittle/whittle.env`, restart, update your agents |
 | Back up | `/var/lib/whittle` (pipelines, run history, schedules) and `/etc/whittle/whittle.env`; or Proxmox's container backup |
 

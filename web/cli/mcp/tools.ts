@@ -36,7 +36,7 @@ export function registerWhittleTools(server: McpServer, handlers: McpHandlers, c
 
   server.registerTool("run_pipeline", {
     title: "Run pipeline",
-    description: `Start a pipeline run and return its run_id. Model calls cost money: when caps are omitted the run is limited to ${config.defaultMaxModelCalls} model calls and ${Math.round(config.defaultMaxDurationMs / 60_000)} minutes${config.defaultMaxCostUsd === undefined ? "" : ` and $${config.defaultMaxCostUsd}`}. With wait=true the call blocks up to ${Math.round(config.maxWaitMs / 1000)} seconds and returns the output if the run finished; otherwise poll get_run.`,
+    description: `Start a pipeline run and return its run_id. Model calls cost money: when caps are omitted the run is limited to ${config.defaultMaxModelCalls} model calls and ${Math.round(config.defaultMaxDurationMs / 60_000)} minutes${config.defaultMaxCostUsd === undefined ? "" : ` and $${config.defaultMaxCostUsd}`}; these are also the most a caller can ask for (larger caps are lowered to them). Only set max_cost_usd when every model in the pipeline reports cost or has prices; otherwise the run stops at its first model call. With wait=true the call blocks up to ${Math.round(config.maxWaitMs / 1000)} seconds and returns the output if the run finished; otherwise poll get_run.`,
     inputSchema: {
       name: nameField,
       input: z.string().max(LIMITS.inputChars).optional().describe("Pipeline input. Defaults to the input saved in the pipeline file."),
@@ -46,7 +46,15 @@ export function registerWhittleTools(server: McpServer, handlers: McpHandlers, c
       wait: z.boolean().optional().describe("Wait (bounded) for the run to finish and return its output."),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  }, (args) => respond(() => handlers.runPipeline(args)));
+  }, (args, extra) => {
+    // While wait=true blocks, report progress so clients that reset their request timeout on progress keep waiting.
+    const token = extra?._meta?.progressToken;
+    const onWaitProgress = token === undefined ? undefined : (elapsedMs: number) => extra.sendNotification({
+      method: "notifications/progress",
+      params: { progressToken: token, progress: Math.round(elapsedMs / 1000), message: "The run is still going." },
+    });
+    return respond(() => handlers.runPipeline(args, onWaitProgress ? { onWaitProgress } : {}));
+  });
 
   server.registerTool("save_pipeline", {
     title: "Save pipeline",

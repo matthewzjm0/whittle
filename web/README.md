@@ -61,7 +61,7 @@ All are optional. The web server reads them at start; the CLI and MCP server rea
 | `WHITTLE_ALLOW_AGENT_TOOLS` | off | Give file tools to agent-started runs (MCP) and the CLI without `--allow-agent-tools`. |
 | `NEXT_PUBLIC_WHITTLE_TEMPLATES` | off | Build-time flag that shows the hidden pipeline template features. Experimental. |
 
-The CLI, MCP server and scheduler read model keys from the environment (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `WHITTLE_KEY_<MODEL_ID>`, `WHITTLE_API_KEY`, plus `WHITTLE_KEY_HOSTS` and `WHITTLE_BLOCK_KEY_<BLOCK_ID>`); see [`docs/cli-and-mcp.md`](./docs/cli-and-mcp.md). The web app sends keys from the browser instead.
+The CLI, MCP server and scheduler read model keys from the environment (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `WHITTLE_KEY_<MODEL_ID>`, `WHITTLE_API_KEY`, plus `WHITTLE_KEY_HOSTS` and `WHITTLE_BLOCK_KEY_<BLOCK_ID>`, which an HTTP block only uses when `WHITTLE_BLOCK_KEY_<BLOCK_ID>_HOST` names the host it calls); see [`docs/cli-and-mcp.md`](./docs/cli-and-mcp.md). The web app sends keys from the browser instead.
 
 ## Known limitations
 

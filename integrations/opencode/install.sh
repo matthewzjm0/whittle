@@ -15,12 +15,12 @@ cp "$here/commands/whittle.md" "$here/commands/whittle-save.md" "$config/command
 echo "Installed the Whittle MCP server, skill and commands into $config"
 
 if command -v opencode >/dev/null; then
-  if opencode mcp add whittle --global -- node "$config/whittle/whittle.cjs" mcp; then
+  if opencode mcp add whittle -- node "$config/whittle/whittle.cjs" mcp; then
     echo "Registered the whittle MCP server with OpenCode."
   else
-    echo "Could not register automatically. Add the \"mcp\" block from opencode.example.jsonc to $config/opencode.jsonc." >&2
+    echo "Could not register automatically. Add the \"mcp\" block from opencode.example.jsonc to $config/opencode.jsonc, with \"command\": [\"node\", \"$config/whittle/whittle.cjs\", \"mcp\"]." >&2
   fi
 else
-  echo "OpenCode was not found on PATH. Add the \"mcp\" block from opencode.example.jsonc to $config/opencode.jsonc."
+  echo "OpenCode was not found on PATH. Add the \"mcp\" block from opencode.example.jsonc to $config/opencode.jsonc, with \"command\": [\"node\", \"$config/whittle/whittle.cjs\", \"mcp\"]."
 fi
 echo "Pipelines are read from ~/.whittle/pipelines (or WHITTLE_PIPELINES_DIR). Set your provider keys (for example OPENROUTER_API_KEY) in the shell you start OpenCode from, then restart OpenCode."

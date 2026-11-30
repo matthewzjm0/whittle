@@ -37,7 +37,8 @@ Run options:
   --max-time DURATION     Stop after this long, e.g. 90s, 30m, 2h, 1h30m
   --max-output-tokens N   Output token cap per model call (default: min(4096, half the smallest context window))
   --json                  Stream NDJSON events to stdout instead of the final output
-  --allow-agent-tools     Give Agent blocks file tools in the workspace folder (off by default)
+  --allow-agent-tools     Give blocks that use file tools (Agent blocks, Model blocks with tools.files)
+                          the workspace folder (off by default)
   --workspace DIR         Agent workspace folder (default: PIPELINE_WORKSPACE or ./.pipeline-workspace)
 
 API keys are read from the environment only. See docs/cli-and-mcp.md.`;

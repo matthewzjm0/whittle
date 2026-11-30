@@ -10,17 +10,19 @@ REPO="https://github.com/matthewzjm0/whittle"
 BRANCH="main"
 PORT="3000"
 WITH_SEARXNG=0
+need_value() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 needs a value." >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) REPO="$2"; shift 2 ;;
-    --branch) BRANCH="$2"; shift 2 ;;
-    --port) PORT="$2"; shift 2 ;;
+    --repo) need_value "$@"; REPO="$2"; shift 2 ;;
+    --branch) need_value "$@"; BRANCH="$2"; shift 2 ;;
+    --port) need_value "$@"; PORT="$2"; shift 2 ;;
     --with-searxng) WITH_SEARXNG=1; shift ;;
     -h|--help) sed -n 2,6p "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 case "$PORT" in ''|*[!0-9]*) echo "--port must be a number." >&2; exit 2 ;; esac
+case "$BRANCH" in -*) echo "Not a valid branch name: $BRANCH" >&2; exit 2 ;; esac
 
 APP_DIR=/opt/whittle
 DATA_DIR=/var/lib/whittle
@@ -50,8 +52,10 @@ run mkdir -p "$DATA_DIR/pipelines" "$DATA_DIR/runs" "$DATA_DIR/workspace" /etc/w
 run chown -R whittle:whittle "$DATA_DIR"
 run chmod 750 "$DATA_DIR"
 
+git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || { echo "Not a valid branch name: $BRANCH" >&2; exit 2; }
 say "Fetching Whittle ($BRANCH)"
 if [ -d "$APP_DIR/.git" ]; then
+  # Re-run: the checkout keeps its origin; --repo only applies to a new install.
   as_whittle git -C "$APP_DIR" fetch --depth 1 origin "$BRANCH"
   as_whittle git -C "$APP_DIR" checkout -q -B "$BRANCH" FETCH_HEAD
 else
@@ -60,6 +64,8 @@ else
 fi
 
 say "Building (this takes a few minutes)"
+# The build replaces node_modules and .next, which a running server uses: stop it first (started again below).
+if systemctl is-active --quiet whittle 2>/dev/null; then run systemctl stop whittle; fi
 as_whittle bash -c "cd '$APP_DIR/web' && npm ci --no-audit --no-fund && npm run build"
 
 if [ ! -f "$ENV_FILE" ]; then
@@ -76,28 +82,34 @@ WHITTLE_PIPELINES_DIR=$DATA_DIR/pipelines
 PIPELINE_RUNS_DIR=$DATA_DIR/runs
 PIPELINE_WORKSPACE=$DATA_DIR/workspace
 
-# Keys for runs started by agents through MCP (the web app sends its own keys from the browser).
+# Keys for runs started by agents through MCP and by schedules (the web app sends its own keys from the browser).
 # OPENROUTER_API_KEY=
 # OPENAI_API_KEY=
 # ANTHROPIC_API_KEY=
 # GEMINI_API_KEY=
 # DEEPSEEK_API_KEY=
 
-# Limits for agent-started runs when the agent sets none.
+# Defaults and ceilings for agent-started runs: used when the agent sets none, and the most it may ask for.
 # WHITTLE_MCP_MAX_CALLS=50
 # WHITTLE_MCP_MAX_TIME=30m
 # WHITTLE_MCP_MAX_COST=2
 
-# Opt-in, trusted machines only:
-# PIPELINE_ALLOW_LOOPBACK=true     # local model servers or a SearXNG on this machine
+# Opt-in, trusted machines only. To turn one on, delete the "# " at the start of its line.
+# (Comments must be on their own lines: text after a value becomes part of the value.)
+# Local model servers or a SearXNG on this machine:
+# PIPELINE_ALLOW_LOOPBACK=true
 
 # Web research for Model blocks when the browser sends no setting, and for agent-started runs.
 # (install.sh --with-searxng fills these in.) Keys only here, never in pipelines.
-# WHITTLE_SEARCH_PROVIDER=searxng  # or brave
+# Provider: searxng or brave.
+# WHITTLE_SEARCH_PROVIDER=searxng
 # WHITTLE_SEARXNG_URL=http://127.0.0.1:8888
 # WHITTLE_BRAVE_KEY=
-# WHITTLE_ALLOW_AGENT_TOOLS=true   # Agent blocks for agent-started runs (file tools in the workspace)
-# PIPELINE_ALLOW_COMMANDS=true     # Agent run_command; NOT a sandbox
+
+# File tools (Agent blocks, Model blocks with workspace files) for agent-started runs:
+# WHITTLE_ALLOW_AGENT_TOOLS=true
+# run_command for those blocks. NOT a sandbox:
+# PIPELINE_ALLOW_COMMANDS=true
 CONF
     chown root:whittle "$ENV_FILE"; chmod 640 "$ENV_FILE"
   fi
@@ -223,7 +235,11 @@ run systemctl daemon-reload
 run systemctl enable --now whittle
 run systemctl restart whittle
 
-ADDR="$(hostname -I 2>/dev/null | awk '{print $1}')"
+ADDR="$( (hostname -I 2>/dev/null || true) | awk '{print $1}')"
+# On a re-run the port comes from the existing settings file, not --port.
+if [ "${DRY_RUN:-}" != 1 ] && [ -f "$ENV_FILE" ]; then
+  PORT="$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$ENV_FILE" | tail -n 1)"; PORT="${PORT:-3000}"
+fi
 say "Done"
 cat <<DONE
 Open:          http://${ADDR:-<container-ip>}:$PORT

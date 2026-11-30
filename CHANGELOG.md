@@ -30,6 +30,15 @@
 - **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.
 
 ### Changed
+- **Breaking for CLI and MCP users: HTTP block keys need a host binding.** `WHITTLE_BLOCK_KEY_<ID>` is only sent when `WHITTLE_BLOCK_KEY_<ID>_HOST` names the exact host the block calls (and a key bound to another host is never sent to Brave Search). The generic `WHITTLE_API_KEY` and `WHITTLE_KEY_*` keys only go to well-known provider hosts, loopback and hosts listed in `WHITTLE_KEY_HOSTS`.
+- **`WHITTLE_MCP_MAX_*` are ceilings**: agents can ask for lower caps, never higher ones. `list_pipelines` and `validate_pipeline` report `cost_limit_supported`. `wait: true` blocks for at most 45 seconds by default (was 120) and sends progress notifications while it waits.
+- **Local mode listens on this machine only.** `npm run dev` and `npm start` bind to `127.0.0.1`, and without an access token only loopback names (and `WHITTLE_ALLOWED_HOSTS`) are accepted. For other devices, use server mode.
+- **Web research is off by default for blocks with file tools** (Agent blocks, Model blocks with Workspace files) unless the block turns it on, and the model's `fetch_page` never reaches this machine, even with `PIPELINE_ALLOW_LOOPBACK`. Fetch page blocks reach loopback only with a literal URL.
+- Text inserted into an HTTP block's JSON body is JSON-escaped, so quotes and newlines in model output stay inside their string.
+- A block executes at most 128 tool calls; later calls return an error to the model.
+- Restoring a workspace backup leaves pipelines with HTTP API or Fetch page blocks unsaved for review, and backups only refuse when one of your real keys appears in them.
+- `update.sh` follows the installed branch, stops the service while building and goes back to the previous version if the build fails.
+- Templates and the pipeline generator are hidden (set `NEXT_PUBLIC_WHITTLE_TEMPLATES=true` to show them); the Agent palette entry is gone (use a Model block's Tools section).
 - **Agent blocks are Model blocks with file tools.** `type: "agent"` is still accepted everywhere and runs through the same path as a Model block with `tools.files: true` and its `maxSteps`; resume hashes treat both the same. Model blocks accept `tools` and `maxSteps`. CLI/MCP `agent_blocks` counts every block that uses file tools; a new `web_tool_blocks` count is reported.
 - Pipeline toolbar: Undo, Reset, Delete pipeline, Save. New and Duplicate live in the sidebar only.
 - Settings page layout, readable sidebar action sizes, updated screenshots, smaller app icons.
@@ -40,6 +49,7 @@
 - Leftover create-next-app assets, an old UI mockup and an empty root lockfile.
 
 ### Fixed
+- Second full review (Nov 30): server-mode errors kept their real status instead of turning into 502/503 (duplicate module copies); a schedules file that cannot be written no longer re-fires due runs on every request or stops the timer; joins use only the latest output of a source a retry re-ran; loop handling no longer depends on the order edges are stored in; workspace tools refuse broken links and links to `.git`/`.env`, and the protection ignores case; a saved workspace that fails to load shows a banner instead of silently never saving again; two open tabs no longer overwrite each other; one Ctrl+Z no longer undoes a long editing session; long runs of backslashes no longer freeze the chat; run limit fields accept "0.50"; Copy as text quotes the description; the OpenCode config example and install command; env file comments that kept switches off after uncommenting.
 - Math rendering continues after a stray backtick.
 - HTML code blocks labelled `htm`, `xhtml` or `html5` are detected as pages.
 
