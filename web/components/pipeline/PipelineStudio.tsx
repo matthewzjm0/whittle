@@ -16,6 +16,7 @@ import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { RunsView } from "./RunsView";
 import { PipelineInspector } from "./PipelineInspector";
+import { usePipelineSharing } from "./usePipelineSharing";
 import { PipelineEditorView } from "./PipelineEditorView";
 import { ChatView } from "./ChatView";
 import { ChatContextInspector } from "./ChatContextInspector";
@@ -29,13 +30,13 @@ import {
 } from "./response-settings";
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
-import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
-import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
+import { PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
+import { findShareCode } from "./pipeline-pack";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
 import type { ChatMessage, Conversation, PendingRun, SavedPipeline } from "./studio-state";
-import { BLOCKS, customBlockKind, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY, workspaceSecrets } from "./studio-helpers";
+import { BLOCKS, customBlockKind, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY } from "./studio-helpers";
 import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
 
@@ -75,16 +76,10 @@ export function PipelineStudio() {
   const userStoppedRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
-  const pipelineImportRef = useRef<HTMLInputElement>(null);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pastePassword, setPastePassword] = useState("");
-  const [shareOpen, setShareOpen] = useState(false);
-  const [sharePassword, setSharePassword] = useState("");
   const [pipelineSearch, setPipelineSearch] = useState("");
   const [starredOnly, setStarredOnly] = useState(false);
   /** Set by user edits to the active pipeline; autosave only saves what the user changed, never fresh imports. */
   const userEditRef = useRef(false);
-  const [pasteText, setPasteText] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const unparsedStorageRef = useRef<string | null>(null);
@@ -212,6 +207,10 @@ export function PipelineStudio() {
   const graphErrors = validateGraph(canvasGraph, state.models, state.customBlocks);
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "end" }); }, [conversation?.id, conversation?.messages.length, busy]);
+
+  const pipelineImportRef = useRef<HTMLInputElement>(null);
+  const sharing = usePipelineSharing({ state, setState, busy: !!busy, activePipeline, setError, setStatus, clearUndo,
+    onOpened: () => { setSelectedId(null); setNodeStatuses({}); setOutputs({}); setSidebarOpen(false); setTab("pipeline"); } });
 
   function pushUndo(previous: PipelineGraph, coalesce: boolean) {
     if (coalesce && undoCoalesceRef.current) return;
@@ -369,131 +368,6 @@ export function PipelineStudio() {
       openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(source ? `Created a copy of "${source.name}".` : "Created a new pipeline.");
-  }
-
-  function pipelineFileText(): string {
-    const secrets = workspaceSecrets(state);
-    return createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph, description: activePipeline?.description, exampleInput: activePipeline?.exampleInput }, state.models, state.customBlocks, secrets);
-  }
-
-  /** Copies a readable Markdown version (steps, wiring, models, plus the importable data block) to share as text. */
-  async function copyPipelineAsText() {
-    if (!activePipeline) return;
-    let markdown: string;
-    try { markdown = createPipelineMarkdown(pipelineFileText()); }
-    catch (e) { setError(e instanceof Error ? e.message : "Unable to share this pipeline."); return; }
-    try {
-      await navigator.clipboard.writeText(markdown);
-      setError("");
-      setStatus(`Copied "${state.pipelineName.trim() || "Untitled pipeline"}" as text. Paste it anywhere; whoever receives it can use Paste pipeline in Whittle. API keys are not included.`);
-    } catch {
-      // Clipboard can be blocked (permissions, insecure origin): fall back to a .md download.
-      const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url; link.download = pipelineMarkdownName(state.pipelineName); link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
-      setStatus("Clipboard unavailable, so the shareable text was downloaded as a .md file instead.");
-    }
-  }
-
-  /**
-   * Publishes the pipeline to the server's library, the folder agents reach through the MCP endpoint.
-   * It is a snapshot: publish again after editing. Asks before replacing a published pipeline of the same name.
-   */
-  async function publishToAgents() {
-    if (!activePipeline || busy) return;
-    let content: string;
-    try { content = pipelineFileText(); }
-    catch (e) { setError(e instanceof Error ? e.message : "Unable to publish this pipeline."); return; }
-    const name = state.pipelineName.trim() || "Untitled pipeline";
-    const send = async (overwrite: boolean) => {
-      const response = await fetch("/api/pipeline", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "library-save", content, ...(overwrite ? { overwrite: true } : {}) }) });
-      const data = await response.json().catch(() => ({})) as { error?: string; file?: string };
-      return { ok: response.ok, data };
-    };
-    try {
-      let result = await send(false);
-      if (!result.ok && /already exists/.test(result.data.error ?? "")) {
-        if (!window.confirm(`A pipeline named "${name}" is already published for agents. Replace it with this version?`)) return;
-        result = await send(true);
-      }
-      if (!result.ok) { setError(result.data.error ?? "Publishing failed."); return; }
-      setError("");
-      setStatus(`Published "${name}" for agents (${result.data.file}). Agents connected to this server's MCP can now find and run it. Publish again after editing; API keys are not included.${activePipeline.description ? "" : " Tip: add a description (Inspector, with no block selected) so agents know when to use it."}`);
-    } catch {
-      setError("The server could not be reached.");
-    }
-  }
-
-  /** Copies a compact share code; with a password it is encrypted (AES-GCM) so only people with the password can open it. */
-  async function copyShareCode() {
-    if (!activePipeline) return;
-    try {
-      const fileText = pipelineFileText();
-      const code = sharePassword ? await encryptPipeline(fileText, sharePassword) : packPipeline(fileText);
-      try { await navigator.clipboard.writeText(code); }
-      catch { setError("The clipboard is unavailable in this browser. Use Copy as text or Export pipeline instead."); return; }
-      setShareOpen(false); setSharePassword(""); setError("");
-      setStatus(sharePassword
-        ? `Copied an encrypted share code for "${state.pipelineName.trim() || "Untitled pipeline"}". Send the password separately. API keys are not included.`
-        : `Copied a share code for "${state.pipelineName.trim() || "Untitled pipeline"}" (${code.length} characters). API keys are not included.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to create a share code.");
-    }
-  }
-
-  async function importPasted() {
-    const code = findShareCode(pasteText);
-    if (code?.encrypted) {
-      if (!pastePassword) { setError("This share code is password-protected. Enter its password."); return; }
-      try { importPipelineText(await unlockPipeline(pasteText, pastePassword)); setPastePassword(""); }
-      catch (e) { setError(e instanceof Error ? e.message : "Unable to open this share code."); }
-      return;
-    }
-    importPipelineText(pasteText);
-  }
-
-  function importPipelineText(text: string) {
-    if (busy) return;
-    try {
-      const result = importPipelineFile(text, state);
-      clearUndo();
-      setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
-        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input,
-        openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, result.pipeline.id]) }));
-      setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
-      setPasteOpen(false); setPasteText("");
-      const added = [
-        result.addedModels.length ? `Added ${result.addedModels.length} model${result.addedModels.length === 1 ? "" : "s"} without API keys (${result.addedModels.join(", ")}); add keys before running.` : "",
-        result.addedBlocks.length ? `Added ${result.addedBlocks.length} custom block${result.addedBlocks.length === 1 ? "" : "s"}.` : "",
-      ].filter(Boolean).join(" ");
-      setStatus(`Imported "${result.pipeline.name}". Review it and click Save before running it in Chat.${added ? ` ${added}` : ""}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to import this pipeline.");
-    }
-  }
-
-  function exportPipeline() {
-    if (!activePipeline) return;
-    try {
-      const text = pipelineFileText();
-      const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = pipelineFileName(state.pipelineName);
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
-      setError("");
-      setStatus(`Exported "${state.pipelineName.trim() || "Untitled pipeline"}". API keys are not included.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to export this pipeline.");
-    }
-  }
-
-  async function importPipeline(file: File | undefined) {
-    if (!file || busy) return;
-    if (file.size > PIPELINE_FILE_MAX_CHARS * 4) { setError("Pipeline file is larger than 2 MiB."); return; }
-    importPipelineText(await file.text());
   }
 
   function addGeneratedPipeline(pipeline: GeneratedPipeline): boolean {
@@ -1021,19 +895,19 @@ export function PipelineStudio() {
               </div>)}
               {listedPipelines.length === 0 && <p className={s.emptyNote}>{starredOnly && !pipelineQuery ? "No starred pipelines yet. Click a star to keep a pipeline at the top." : "No pipelines match this search."}</p>}</div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button><button disabled={!!busy || generatingPipeline || !ready} aria-expanded={shareOpen} onClick={() => setShareOpen((open) => !open)} title="Copy a compact share code, optionally password-encrypted">Share code</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void publishToAgents()} title="Save this pipeline into the server's library so agents (Claude Code, OpenCode, others) can find and run it through MCP">Publish to agents</button></div>
-              {shareOpen && <div className={s.pastePanel}>
-                <input type="password" aria-label="Share code password" placeholder="Optional password (6+ characters) to encrypt" value={sharePassword} onChange={(e) => setSharePassword(e.target.value)} autoComplete="new-password" />
-                <div className={s.pipelineListActions}><button disabled={!!busy || (sharePassword.length > 0 && sharePassword.length < 6)} onClick={() => void copyShareCode()}>{sharePassword ? "Copy encrypted code" : "Copy share code"}</button><button onClick={() => { setShareOpen(false); setSharePassword(""); }}>Cancel</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={sharing.exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void sharing.copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button><button disabled={!!busy || generatingPipeline || !ready} aria-expanded={sharing.shareOpen} onClick={() => sharing.setShareOpen((open) => !open)} title="Copy a compact share code, optionally password-encrypted">Share code</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void sharing.publishToAgents()} title="Save this pipeline into the server's library so agents (Claude Code, OpenCode, others) can find and run it through MCP">Publish to agents</button></div>
+              {sharing.shareOpen && <div className={s.pastePanel}>
+                <input type="password" aria-label="Share code password" placeholder="Optional password (6+ characters) to encrypt" value={sharing.sharePassword} onChange={(e) => sharing.setSharePassword(e.target.value)} autoComplete="new-password" />
+                <div className={s.pipelineListActions}><button disabled={!!busy || (sharing.sharePassword.length > 0 && sharing.sharePassword.length < 6)} onClick={() => void sharing.copyShareCode()}>{sharing.sharePassword ? "Copy encrypted code" : "Copy share code"}</button><button onClick={() => { sharing.setShareOpen(false); sharing.setSharePassword(""); }}>Cancel</button></div>
               </div>}
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json, .md or .txt file">Import pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} aria-expanded={pasteOpen} onClick={() => setPasteOpen((open) => !open)} title="Paste a shared pipeline (text or JSON)">Paste pipeline</button></div>
-              {pasteOpen && <div className={s.pastePanel}>
-                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline: the whole message, a share code, or its JSON" value={pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => setPasteText(e.target.value)} rows={5} />
-                {findShareCode(pasteText)?.encrypted && <input type="password" aria-label="Pasted share code password" placeholder="Password for this share code" value={pastePassword} onChange={(e) => setPastePassword(e.target.value)} autoComplete="off" />}
-                <div className={s.pipelineListActions}><button disabled={!pasteText.trim() || !!busy} onClick={() => void importPasted()}>Import pasted pipeline</button><button onClick={() => { setPasteOpen(false); setPasteText(""); setPastePassword(""); }}>Cancel</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json, .md or .txt file">Import pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} aria-expanded={sharing.pasteOpen} onClick={() => sharing.setPasteOpen((open) => !open)} title="Paste a shared pipeline (text or JSON)">Paste pipeline</button></div>
+              {sharing.pasteOpen && <div className={s.pastePanel}>
+                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline: the whole message, a share code, or its JSON" value={sharing.pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => sharing.setPasteText(e.target.value)} rows={5} />
+                {findShareCode(sharing.pasteText)?.encrypted && <input type="password" aria-label="Pasted share code password" placeholder="Password for this share code" value={sharing.pastePassword} onChange={(e) => sharing.setPastePassword(e.target.value)} autoComplete="off" />}
+                <div className={s.pipelineListActions}><button disabled={!sharing.pasteText.trim() || !!busy} onClick={() => void sharing.importPasted()}>Import pasted pipeline</button><button onClick={() => { sharing.setPasteOpen(false); sharing.setPasteText(""); sharing.setPastePassword(""); }}>Cancel</button></div>
               </div>}
-              <input ref={pipelineImportRef} type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importPipeline(file); }} />
+              <input ref={pipelineImportRef} type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void sharing.importPipeline(file); }} />
             </div>
             <p className={s.sidebarHint}>Click to add. Drag onto the canvas to place.</p>
             <div className={s.blockList}>{BLOCKS.map((block) => <button key={block.type} className={s.paletteItem} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline}
