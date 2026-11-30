@@ -9,6 +9,8 @@ import { runAgentLoop } from "./agent";
 import { evaluateCheck } from "./check";
 import { decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
 import type { Branch, JoinArrival, RunCheckpoint } from "./checkpoint";
+import { executeWebTool, nodeTools, normalizeGraph, WEB_TOOL_NAMES, WEB_TOOL_SPECS } from "./research";
+import type { WebResearchConfig } from "./research";
 
 export function defaultGraph(): PipelineGraph {
   return {
@@ -238,6 +240,8 @@ export async function* runPipeline(options: {
   complete: Complete;
   customHttp?: CustomHttp;
   agentTools?: AgentTools;
+  /** Search provider for the built-in web tools; web is off for every block when absent. */
+  webResearch?: WebResearchConfig;
   signal?: AbortSignal;
   /**
    * Called after each completed block with a JSON-serializable snapshot of the scheduler state
@@ -249,16 +253,19 @@ export async function* runPipeline(options: {
   /** Continue from a checkpoint of this same graph and input; validated strictly. */
   resumeFrom?: unknown;
 }): AsyncGenerator<PipelineEvent> {
-  const { graph, models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools } = options;
+  const { models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools, webResearch } = options;
   const checkRetries = Math.min(LIMITS.checkRetries, Math.max(1, Math.floor(options.maxCheckRetries ?? DEFAULT_CHECK_RETRIES)));
   const signal = options.signal ?? new AbortController().signal;
   let nodeId: string | undefined;
   try {
     checkAbort(signal);
     validateRequest({
-      mode: "pipeline", graph, models, customBlocks, input, maxOutputTokens,
+      mode: "pipeline", graph: options.graph, models, customBlocks, input, maxOutputTokens,
       ...(options.maxCheckRetries === undefined ? {} : { maxCheckRetries: options.maxCheckRetries }),
+      ...(webResearch === undefined ? {} : { webResearch }),
     });
+    // Agent blocks run as Model blocks with file tools: one execution path for both.
+    const graph = normalizeGraph(options.graph);
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
     const configured = new Map(models.map((model) => [model.id, model]));
     const configuredBlocks = new Map(customBlocks.map((block) => [block.id, block]));
@@ -388,21 +395,31 @@ export async function* runPipeline(options: {
       const definition = node.type === "custom" ? configuredBlocks.get(node.customBlockId!) : undefined;
       const action: CustomAction | undefined = definition?.action;
       const selectedModelId = node.type === "model" ? node.modelId : action?.kind === "model" ? action.modelId : undefined;
-      if (node.type === "agent") {
+      const tools = nodeTools(node, webResearch !== undefined);
+      if (tools.web || tools.files) {
         if (modelCalls >= LIMITS.pipelineModelCalls) throw new PipelineError("fanout");
-        if (!agentTools) throw new PipelineError("agentProvider");
-        const agentModel = configured.get(node.modelId!)!;
+        if (tools.files && !agentTools) throw new PipelineError("agentProvider");
+        if (tools.web && !customHttp) throw new PipelineError("customProvider");
+        if (tools.web && webResearch!.provider === "brave" && !webResearch!.apiKey) throw new PipelineError("webResearchKey");
+        const toolModel = configured.get(node.modelId!)!;
         const maxSteps = Math.min(node.maxSteps ?? DEFAULT_AGENT_STEPS, LIMITS.pipelineModelCalls - modelCalls);
         if (maxSteps < 1) throw new PipelineError("fanout");
+        const fileSpecs = tools.files ? agentTools!.specs.filter((spec) => !WEB_TOOL_NAMES.has(spec.name)) : [];
+        const specs = [...fileSpecs, ...(tools.web ? WEB_TOOL_SPECS : [])];
+        const fileNames = new Set(fileSpecs.map((spec) => spec.name));
+        const execute: AgentTools["execute"] = (call, callSignal) => tools.web && WEB_TOOL_NAMES.has(call.name)
+          ? executeWebTool(call, webResearch!, customHttp!, callSignal)
+          : fileNames.has(call.name) ? agentTools!.execute(call, callSignal)
+            : Promise.resolve(`Error: unknown tool "${call.name.slice(0, 64)}".`);
         const systemPrompt = renderTemplate(node.prompt ?? "", input, value, variables);
-        const agent = yield* runAgentLoop({
-          nodeId: node.id, branchId: branch.branchId, model: agentModel, systemPrompt, input: value,
-          specs: agentTools.specs, execute: agentTools.execute, maxSteps, maxOutputTokens,
+        const loop = yield* runAgentLoop({
+          nodeId: node.id, branchId: branch.branchId, model: toolModel, systemPrompt, input: value,
+          specs, execute, maxSteps, maxOutputTokens,
           ...(node.effort === undefined ? {} : { effort: node.effort }),
           complete, signal,
         });
-        value = agent.output;
-        for (const completion of agent.completions) accountUsage(completion.usage);
+        value = loop.output;
+        for (const completion of loop.completions) accountUsage(completion.usage);
       } else if (node.type === "delegated") {
         const { leader, workers, validator } = resolveDelegatedModels(node, models);
         const coordinator = leader!;

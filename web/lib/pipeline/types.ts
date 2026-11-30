@@ -90,8 +90,13 @@ export interface PipelineNode {
   outputVariables?: string[];
   /** Same block types as outputVariables: reference list of variable names the prompt reads. */
   readVariables?: string[];
-  /** Agent blocks only: maximum number of model calls inside the block's tool loop. */
+  /** Model and Agent blocks: maximum number of model calls inside the block's tool loop. */
   maxSteps?: number;
+  /**
+   * Single Model blocks (and Agent blocks, which always have files): built-in tools. Web is on by
+   * default when the run has a search provider, unless set to false; files are opt-in.
+   */
+  tools?: { web?: boolean; files?: boolean };
 }
 
 export interface PipelineEdge {
@@ -210,4 +215,6 @@ export type PipelineRequest =
       timeoutMs?: number;
       /** Optional per-run caps (see budget.ts), enforced on the server for streamed runs too. */
       budget?: { maxCostUsd?: number; maxModelCalls?: number; maxDurationMs?: number };
+      /** Search provider for the built-in web tools; the Brave key is memory-only. */
+      webResearch?: { provider: "searxng" | "brave"; baseUrl?: string; apiKey?: string };
     };

@@ -10,6 +10,8 @@ import { validateCompletion, validateRequest } from "./validation";
 import type { AgentTools } from "./types";
 import { RunManager, runsDirectory, validateRunId, validateRunStart } from "./jobs";
 import { withRunBudget } from "./budget";
+import { webResearchFromEnv } from "./research";
+import type { WebResearchConfig } from "./research";
 
 /**
  * The agent workspace: the single folder the agent tools may read and write. Controlled by
@@ -26,6 +28,16 @@ async function workspaceTools(): Promise<AgentTools | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The run's search provider: the workspace setting sent with the request, else the server default
+ * from WHITTLE_SEARCH_PROVIDER / WHITTLE_SEARXNG_URL / WHITTLE_BRAVE_KEY (keys only from the environment).
+ */
+function withDefaultWebResearch<T extends { webResearch?: WebResearchConfig }>(request: T): T {
+  if (request.webResearch) return request;
+  const fallback = webResearchFromEnv(process.env);
+  return fallback ? { ...request, webResearch: fallback } : request;
 }
 
 const RUN_MANAGER_KEY = Symbol.for("whittle.runManager");
@@ -78,11 +90,11 @@ export async function handleRunRequest(body: Record<string, unknown>, manager: R
   };
   switch (body.mode) {
     case "run-start":
-      return { run: await manager.start(validateRunStart(body)) };
+      return { run: await manager.start(withDefaultWebResearch(validateRunStart(body))) };
     case "run-resume": {
       // The same body as run-start (keys included: they were never stored), plus the run to continue.
       const runId = validateRunId(body.runId);
-      return { run: await manager.resume(runId, validateRunStart(body)) };
+      return { run: await manager.resume(runId, withDefaultWebResearch(validateRunStart(body))) };
     }
     case "run-status": {
       only(["mode", "runId", "after"]);
@@ -201,7 +213,7 @@ export async function handlePipelineRequest(
     const agentTools = await workspaceTools();
     // Settings caps apply to streamed runs as well as background runs.
     const budget = withRunBudget(requestComplete, body.budget ?? {}, controller.signal);
-    const iterator = runPipeline({ ...body, complete: budget.complete, customHttp, ...(agentTools ? { agentTools } : {}), signal: budget.signal });
+    const iterator = runPipeline({ ...withDefaultWebResearch(body), complete: budget.complete, customHttp, ...(agentTools ? { agentTools } : {}), signal: budget.signal });
     const encoder = new TextEncoder();
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({

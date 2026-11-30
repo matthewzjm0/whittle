@@ -8,6 +8,7 @@ import type { RunBudget } from "../../lib/pipeline/budget";
 import { RunManager, validateRunId, validateRunStart } from "../../lib/pipeline/jobs";
 import type { RunEvent, RunSummary } from "../../lib/pipeline/jobs";
 import { LIMITS, safeError } from "../../lib/pipeline/limits";
+import { webResearchFromEnv } from "../../lib/pipeline/research";
 import type { AgentTools, Complete, CustomHttp } from "../../lib/pipeline/types";
 import { durationBudget, UsageError } from "../args";
 import { defaultOutputTokens, parsePipelineText, SetupError, validatePipeline } from "../engine";
@@ -187,6 +188,7 @@ export function createMcpHandlers(context: McpContext) {
       valid: report.ok,
       blocks: report.blocks,
       agent_blocks: report.agentBlocks,
+      web_tool_blocks: report.webToolBlocks,
       http_blocks: report.httpBlocks,
       models: report.models.map((model) => ({ name: model.name, model: model.model, host: model.host, key_available: model.keyAvailable })),
       keys_available: report.keysAvailable,
@@ -297,9 +299,10 @@ export function createMcpHandlers(context: McpContext) {
     const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
     if (!report.ok) throw new McpToolError(`The pipeline is invalid: ${report.errors.join(" ")}`);
     if (report.agentBlocks && !context.config.agentTools) {
-      throw new McpToolError("This pipeline has Agent blocks, which need agent file tools. Start the MCP server with WHITTLE_ALLOW_AGENT_TOOLS=true to allow them.");
+      throw new McpToolError("This pipeline has Agent blocks (or Model blocks with file tools), which need agent file tools. Start the MCP server with WHITTLE_ALLOW_AGENT_TOOLS=true to allow them.");
     }
     const { models, customBlocks } = applyKeys(pipeline.models, pipeline.customBlocks, context.env);
+    const webResearch = webResearchFromEnv(context.env);
     let summary: RunSummary;
     try {
       const request = validateRunStart({
@@ -307,6 +310,7 @@ export function createMcpHandlers(context: McpContext) {
         input: typeof args.input === "string" ? args.input : pipeline.input,
         maxOutputTokens: defaultOutputTokens(pipeline),
         budget,
+        ...(webResearch ? { webResearch } : {}),
         pipelineName: report.name.slice(0, 128),
       });
       summary = await manager.start(request);

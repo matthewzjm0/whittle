@@ -80,6 +80,8 @@ const errors = {
   agentProvider: [502, "Agent tools are not available on this server."],
   timeout: [504, "Model request timed out."],
   cancelled: [499, "Request cancelled."],
+  webResearchKey: [400, "Web research with Brave Search needs an API key (re-enter it in Settings after reloading, or set WHITTLE_BRAVE_KEY on the server)."],
+  webResearch: [400, "The web research setting is invalid: choose SearXNG with an address, or Brave Search."],
   budgetCost: [402, "Run stopped: it reached its cost limit."],
   budgetUnknownCost: [402, "Run stopped: a cost limit is set but this model reports no cost and has no per-token prices configured."],
   budgetCalls: [429, "Run stopped: it reached its model-call limit."],

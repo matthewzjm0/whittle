@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- **Web research on Model blocks.** Model blocks can call `web_search` and `fetch_page` on their own, through the same guarded transport as the Web search and Fetch page blocks. The search provider (SearXNG address or Brave Search with a memory-only key) is set once per run (`webResearch` in run requests; server default from `WHITTLE_SEARCH_PROVIDER`, `WHITTLE_SEARXNG_URL`, `WHITTLE_BRAVE_KEY` for server mode, CLI and MCP). Web is on by default for single Model blocks when a provider is configured, unless a block sets `tools.web: false`; such a block runs a bounded tool loop (`maxSteps`) in which every model call counts toward run limits, with tool calls shown as step events. Without a provider, Model blocks make one call exactly as before.
+- **`install.sh --with-searxng`** installs a private SearXNG on `127.0.0.1:8888` and points Whittle at it (sets `PIPELINE_ALLOW_LOOPBACK=true`; see `web/docs/mini-pc.md` for the tradeoff).
 - **Background runs.** Pipeline chats run on the server and keep going after the tab closes or reloads; the reply is delivered when the page comes back. Stop cancels the run on the server. On by default; can be turned off in Settings.
 - **Run limits.** Per-run cost (USD), model-call and wall-clock time caps, enforced by the server for background and streamed runs. With a cost cap set, a model that reports no cost and has no per-token prices stops the run instead of continuing with unknown spend.
 - **Runs tab.** Server-side run history with status, duration, model calls, cost, error and output; stop, delete and open-conversation actions. Runs stopped by a cap show "Limit reached". Runs cut off by a server restart show as Interrupted.
@@ -24,6 +26,7 @@
 - **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.
 
 ### Changed
+- **Agent blocks are Model blocks with file tools.** `type: "agent"` is still accepted everywhere and runs through the same path as a Model block with `tools.files: true` and its `maxSteps`; resume hashes treat both the same. Model blocks accept `tools` and `maxSteps`. CLI/MCP `agent_blocks` counts every block that uses file tools; a new `web_tool_blocks` count is reported.
 - Pipeline toolbar: Undo, Reset, Delete pipeline, Save. New and Duplicate live in the sidebar only.
 - Settings page layout, readable sidebar action sizes, updated screenshots, smaller app icons.
 - The web package is named `whittle`.

@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Installs Whittle as a service in a Debian 12 / Ubuntu 24.04 container or VM (for example a Proxmox LXC).
-# Run as root inside the container:   bash install.sh [--branch main] [--port 3000] [--repo URL]
+# Run as root inside the container:   bash install.sh [--branch main] [--port 3000] [--repo URL] [--with-searxng]
 # Re-running it is safe: it updates the code and keeps your settings, token, pipelines and run history.
+# --with-searxng also installs a private SearXNG on 127.0.0.1:8888 for Model blocks' web research.
 # Set DRY_RUN=1 to print what it would do without changing anything.
 set -euo pipefail
 
 REPO="https://github.com/matthewzjm0/whittle"
 BRANCH="main"
 PORT="3000"
+WITH_SEARXNG=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="$2"; shift 2 ;;
     --branch) BRANCH="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
-    -h|--help) sed -n 2,5p "$0"; exit 0 ;;
+    --with-searxng) WITH_SEARXNG=1; shift ;;
+    -h|--help) sed -n 2,6p "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -87,6 +90,12 @@ PIPELINE_WORKSPACE=$DATA_DIR/workspace
 
 # Opt-in, trusted machines only:
 # PIPELINE_ALLOW_LOOPBACK=true     # local model servers or a SearXNG on this machine
+
+# Web research for Model blocks when the browser sends no setting, and for agent-started runs.
+# (install.sh --with-searxng fills these in.) Keys only here, never in pipelines.
+# WHITTLE_SEARCH_PROVIDER=searxng  # or brave
+# WHITTLE_SEARXNG_URL=http://127.0.0.1:8888
+# WHITTLE_BRAVE_KEY=
 # WHITTLE_ALLOW_AGENT_TOOLS=true   # Agent blocks for agent-started runs (file tools in the workspace)
 # PIPELINE_ALLOW_COMMANDS=true     # Agent run_command; NOT a sandbox
 CONF
@@ -94,6 +103,91 @@ CONF
   fi
 else
   say "Keeping existing $ENV_FILE"
+fi
+
+# Sets KEY=VALUE in the env file, replacing an existing (or commented-out) line for KEY.
+set_env() {
+  if [ "${DRY_RUN:-}" = 1 ]; then echo "+ set $1=$2 in $ENV_FILE"; return; fi
+  if grep -qE "^#? *$1=" "$ENV_FILE"; then sed -i -E "s|^#? *$1=.*|$1=$2|" "$ENV_FILE"; else printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"; fi
+}
+
+if [ "$WITH_SEARXNG" = 1 ]; then
+  # Official "step by step" SearXNG install (Python virtualenv from the upstream repository),
+  # served by its built-in web server on loopback only. Single user, this machine only.
+  SX_HOME=/usr/local/searxng
+  SX_SRC=$SX_HOME/searxng-src
+  SX_VENV=$SX_HOME/searx-pyenv
+  SX_SETTINGS=/etc/searxng/settings.yml
+  SX_UNIT=/etc/systemd/system/searxng.service
+  say "Installing SearXNG on 127.0.0.1:8888"
+  run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-dev python3-babel python3-venv \
+    git build-essential libxslt-dev zlib1g-dev libffi-dev libssl-dev
+  id searxng >/dev/null 2>&1 || run useradd --system --shell /usr/sbin/nologin --home-dir "$SX_HOME" --create-home searxng
+  run mkdir -p "$SX_HOME" /etc/searxng
+  run chown -R searxng:searxng "$SX_HOME"
+  if [ -d "$SX_SRC/.git" ]; then
+    run runuser -u searxng -- git -C "$SX_SRC" pull -q --ff-only
+  else
+    run runuser -u searxng -- git clone -q --depth 1 https://github.com/searxng/searxng "$SX_SRC"
+  fi
+  [ -d "$SX_VENV" ] || run runuser -u searxng -- python3 -m venv "$SX_VENV"
+  run runuser -u searxng -- "$SX_VENV/bin/pip" install -q -U pip setuptools wheel pyyaml msgspec
+  run runuser -u searxng -- bash -c "cd '$SX_SRC' && '$SX_VENV/bin/pip' install -q --use-pep517 --no-build-isolation -e ."
+  if [ -f "$SX_SETTINGS" ]; then
+    say "Keeping existing $SX_SETTINGS"
+  elif [ "${DRY_RUN:-}" = 1 ]; then echo "+ write $SX_SETTINGS (json format on, bound to 127.0.0.1:8888)"; else
+    SX_SECRET="$(openssl rand -hex 32)"
+    umask 027
+    cat > "$SX_SETTINGS" <<SXCONF
+# SearXNG for Whittle's web research. Restart after editing:  systemctl restart searxng
+use_default_settings: true
+general:
+  instance_name: "Whittle search"
+server:
+  secret_key: "$SX_SECRET"
+  bind_address: "127.0.0.1"
+  port: 8888
+  limiter: false
+  image_proxy: false
+search:
+  # Whittle calls /search?format=json; html keeps the normal web page working too.
+  formats:
+    - html
+    - json
+SXCONF
+    chown root:searxng "$SX_SETTINGS"; chmod 640 "$SX_SETTINGS"
+  fi
+  if [ "${DRY_RUN:-}" = 1 ]; then echo "+ write $SX_UNIT"; else
+    cat > "$SX_UNIT" <<SXUNIT
+[Unit]
+Description=SearXNG (local search for Whittle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=searxng
+Group=searxng
+WorkingDirectory=$SX_SRC
+Environment=SEARXNG_SETTINGS_PATH=$SX_SETTINGS
+ExecStart=$SX_VENV/bin/python -m searx.webapp
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+SXUNIT
+  fi
+  run systemctl daemon-reload
+  run systemctl enable --now searxng
+  run systemctl restart searxng
+  say "Pointing Whittle at the local SearXNG"
+  set_env WHITTLE_SEARCH_PROVIDER searxng
+  set_env WHITTLE_SEARXNG_URL http://127.0.0.1:8888
+  # Loopback is needed to reach SearXNG on 127.0.0.1. Tradeoff: it also lets model, HTTP API and
+  # Fetch page blocks call services on this machine, so keep the server on a trusted network.
+  set_env PIPELINE_ALLOW_LOOPBACK true
 fi
 
 say "Installing the systemd service"
@@ -137,6 +231,7 @@ Access token:  grep WHITTLE_ACCESS_TOKEN $ENV_FILE
 MCP endpoint:  http://${ADDR:-<container-ip>}:$PORT/mcp   (send "Authorization: Bearer <token>")
 Logs:          journalctl -u whittle -f
 Data:          $DATA_DIR (back this up)
+$( [ "$WITH_SEARXNG" = 1 ] && echo "Web research:  SearXNG on http://127.0.0.1:8888 (journalctl -u searxng -f); Model blocks use it by default" )
 
 Keep it on your home network. Do not port-forward it to the internet; use a VPN such as Tailscale for remote access.
 DONE

@@ -23,6 +23,8 @@ import { runPipeline } from "./runner";
 import { reachableNodes } from "./reach";
 import { validateRequest } from "./validation";
 import { validateRunBudget, withRunBudget } from "./budget";
+import { normalizeGraph } from "./research";
+import type { WebResearchConfig } from "./research";
 import type { BudgetSpend, RunBudget } from "./budget";
 import { parseCustomEndpoint } from "./endpoint";
 import { CHECKPOINT_MAX_CHARS, decodeCheckpoint } from "./checkpoint";
@@ -81,6 +83,8 @@ export type RunStartRequest = {
   maxCheckRetries?: number;
   timeoutMs?: number;
   budget?: RunBudget;
+  /** Search provider for the built-in web tools (the Brave key is memory-only, like model keys). */
+  webResearch?: WebResearchConfig;
   pipelineName: string;
   pipelineId?: string;
   conversationId?: string;
@@ -146,7 +150,7 @@ function text(value: unknown, max: number, min = 0): value is string {
 /** Validates a run-start body. Model and graph rules are exactly those of a streamed pipeline run. */
 export function validateRunStart(value: Record<string, unknown>): RunStartRequest {
   const allowed = ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs",
-    "budget", "pipelineName", "pipelineId", "conversationId", "webhookUrl", "runId"];
+    "budget", "webResearch", "pipelineName", "pipelineId", "conversationId", "webhookUrl", "runId"];
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new PipelineError("request");
   if (!text(value.pipelineName, RUN_LIMITS.labelChars)
     || !(value.pipelineId === undefined || text(value.pipelineId, RUN_LIMITS.labelChars, 1))
@@ -155,9 +159,10 @@ export function validateRunStart(value: Record<string, unknown>): RunStartReques
     || !(value.runId === undefined || (typeof value.runId === "string" && RUN_ID.test(value.runId)))) throw new PipelineError("request");
   if (value.webhookUrl !== undefined) parseCustomEndpoint(value.webhookUrl as string);
   const budget = validateRunBudget(value.budget);
-  const { graph, models, input, maxOutputTokens, customBlocks, maxCheckRetries, timeoutMs } = value;
+  const { graph, models, input, maxOutputTokens, customBlocks, maxCheckRetries, timeoutMs, webResearch } = value;
   const pipeline = validateRequest({
     mode: "pipeline", graph, models, input, maxOutputTokens,
+    ...(webResearch === undefined ? {} : { webResearch }),
     ...(customBlocks === undefined ? {} : { customBlocks }),
     ...(maxCheckRetries === undefined ? {} : { maxCheckRetries }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -169,6 +174,7 @@ export function validateRunStart(value: Record<string, unknown>): RunStartReques
     ...(pipeline.customBlocks === undefined ? {} : { customBlocks: pipeline.customBlocks }),
     ...(pipeline.maxCheckRetries === undefined ? {} : { maxCheckRetries: pipeline.maxCheckRetries }),
     ...(pipeline.timeoutMs === undefined ? {} : { timeoutMs: pipeline.timeoutMs }),
+    ...(pipeline.webResearch === undefined ? {} : { webResearch: pipeline.webResearch }),
     budget,
     pipelineName: (value.pipelineName as string).trim() || "Untitled pipeline",
     ...(value.pipelineId === undefined ? {} : { pipelineId: value.pipelineId as string }),
@@ -206,7 +212,8 @@ function keyless(value: unknown): unknown {
 /** The graph as the runner sees it: canvas positions and wire curves do not change what a run computes. */
 function executableGraph(graph: PipelineGraph): unknown {
   return {
-    nodes: graph.nodes.map((node) => {
+    // Normalized: an Agent block and the equivalent Model block with file tools hash the same.
+    nodes: normalizeGraph(graph).nodes.map((node) => {
       const copy: Partial<typeof node> = { ...node };
       delete copy.x;
       delete copy.y;
@@ -230,6 +237,8 @@ export function runRequestHash(request: RunStartRequest): string {
   return createHash("sha256").update(canonical(keyless({
     graph: executableGraph(request.graph), customBlocks: request.customBlocks ?? [], models: request.models, input: request.input,
     maxOutputTokens: request.maxOutputTokens, maxCheckRetries: request.maxCheckRetries,
+    // Provider and address only: keyless() drops the Brave key, so rotating it keeps a run resumable.
+    webResearch: request.webResearch,
   }))).digest("hex");
 }
 
@@ -449,6 +458,7 @@ export class RunManager {
         ...(request.maxCheckRetries === undefined ? {} : { maxCheckRetries: request.maxCheckRetries }),
         complete: budget.complete, customHttp: this.options.customHttp,
         ...(agentTools ? { agentTools } : {}),
+        ...(request.webResearch ? { webResearch: request.webResearch } : {}),
         signal: budget.signal,
         // Checkpoints only help when history is on disk: a memory-only manager never outlives a restart.
         ...(this.options.dir && this.persisted ? {
