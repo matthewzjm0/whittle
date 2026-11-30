@@ -77,6 +77,9 @@ const errors = {
   budgetUnknownCost: [402, "Run stopped: a cost limit is set but this model reports no cost and has no per-token prices configured."],
   budgetCalls: [429, "Run stopped: it reached its model-call limit."],
   budgetTime: [408, "Run stopped: it reached its time limit."],
+  runBusy: [429, "Too many background runs are already in progress. Wait for one to finish or stop one."],
+  runActive: [409, "Stop this run before deleting it."],
+  runMissing: [404, "That run was not found. It may have been deleted or pruned from history."],
   origin: [403, "A same-origin POST request is required."],
   media: [415, "Content-Type must be application/json."],
 } as const;

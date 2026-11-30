@@ -28,3 +28,7 @@ blob-report/
 # OS noise
 Thumbs.db
 .DS_Store
+
+# Server-side data folders (agent workspace and background run history; may hold private content)
+.pipeline-workspace/
+.pipeline-runs/

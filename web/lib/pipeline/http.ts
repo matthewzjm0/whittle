@@ -8,6 +8,7 @@ import { runPipeline } from "./runner";
 import { reachableNodes } from "./reach";
 import { validateCompletion, validateRequest } from "./validation";
 import type { AgentTools } from "./types";
+import { RunManager, runsDirectory, validateRunId, validateRunStart } from "./jobs";
 
 /**
  * The agent workspace: the single folder the agent tools may read and write. Controlled by
@@ -23,6 +24,54 @@ async function workspaceTools(): Promise<AgentTools | undefined> {
     return await createWorkspaceTools({ root });
   } catch {
     return undefined;
+  }
+}
+
+const RUN_MANAGER_KEY = Symbol.for("whittle.runManager");
+
+/** One run manager per server process; kept on globalThis so dev-mode module reloads don't orphan live runs. */
+export function runManager(): RunManager {
+  const holder = globalThis as unknown as Record<symbol, RunManager | undefined>;
+  holder[RUN_MANAGER_KEY] ??= new RunManager({
+    dir: runsDirectory(),
+    complete: (timeoutMs) => timeoutMs === undefined ? completeOpenAI : createComplete({ timeoutMs }),
+    customHttp: executeCustomHttp,
+    agentTools: workspaceTools,
+  });
+  return holder[RUN_MANAGER_KEY]!;
+}
+
+const RUN_MODES = new Set(["run-start", "run-status", "run-list", "run-stop", "run-delete"]);
+
+/** Background-run API: start, poll, list, stop and delete runs that outlive the request. */
+export async function handleRunRequest(body: Record<string, unknown>, manager: RunManager): Promise<unknown> {
+  await manager.load();
+  const only = (keys: string[]) => {
+    if (Object.keys(body).some((key) => !keys.includes(key))) throw new PipelineError("request");
+  };
+  switch (body.mode) {
+    case "run-start":
+      return { run: await manager.start(validateRunStart(body)) };
+    case "run-status": {
+      only(["mode", "runId", "after"]);
+      const after = body.after === undefined ? 0 : body.after;
+      if (!Number.isSafeInteger(after) || (after as number) < 0) throw new PipelineError("request");
+      const found = manager.get(validateRunId(body.runId), after as number);
+      if (!found) throw new PipelineError("runMissing");
+      return { run: found.run, events: found.events };
+    }
+    case "run-list":
+      only(["mode"]);
+      return { runs: manager.list(), running: manager.running() };
+    case "run-stop":
+      only(["mode", "runId"]);
+      return { stopped: manager.stop(validateRunId(body.runId)) };
+    case "run-delete":
+      only(["mode", "runId"]);
+      if (!(await manager.remove(validateRunId(body.runId)))) throw new PipelineError("runMissing");
+      return { deleted: true };
+    default:
+      throw new PipelineError("request");
   }
 }
 
@@ -85,12 +134,17 @@ export async function handlePipelineRequest(
   complete: Complete = completeOpenAI,
   discover: (connection: ModelConnection, signal: AbortSignal) => Promise<ModelChoice[]> = discoverOpenAIModels,
   customHttp: CustomHttp = executeCustomHttp,
+  runs: () => RunManager = runManager,
 ): Promise<Response> {
   const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
   try {
     validateSameOrigin(request);
     checkAbort(request.signal);
-    const body = validateRequest(await readBody(request));
+    const raw = await readBody(request);
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && RUN_MODES.has((raw as { mode?: unknown }).mode as string)) {
+      return Response.json(await handleRunRequest(raw as Record<string, unknown>, runs()), { headers });
+    }
+    const body = validateRequest(raw);
     // A client-requested timeout override gets a dedicated adapter; injected test adapters pass through untouched.
     const requestComplete: Complete = body.mode !== "models" && body.timeoutMs !== undefined ? createComplete({ timeoutMs: body.timeoutMs }) : complete;
     if (body.mode === "models") {
