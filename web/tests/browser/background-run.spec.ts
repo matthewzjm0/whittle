@@ -130,3 +130,104 @@ test("the Runs tab lists server run history with output, and runs can be deleted
   await run.getByRole("button", { name: "Delete" }).click();
   await expect(history.getByRole("listitem").filter({ hasText: "History check message" })).toHaveCount(0);
 });
+
+/**
+ * Mocks a server that restarted mid-run: status polls report the run as interrupted and
+ * resumable until a run-resume arrives, then running, then (after `finish()`) completed.
+ */
+async function mockRestartedServer(page: Page, options: { refuseResume?: string; pipelineId?: string } = {}) {
+  const calls: Array<Record<string, unknown>> = [];
+  let start: Record<string, unknown> | undefined;
+  let resumed = false;
+  let finished = false;
+  await page.route("**/api/pipeline", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    calls.push(body);
+    const run = () => ({ ...baseRun, id: (start?.runId as string) ?? runId, pipelineId: start?.pipelineId ?? options.pipelineId, conversationId: "c", maxOutputTokens: start?.maxOutputTokens ?? 1024 });
+    if (body.mode === "run-start") { start = body; await route.fulfill({ json: { run: { ...run(), status: "running" } } }); return; }
+    if (body.mode === "run-resume") {
+      if (options.refuseResume) { await route.fulfill({ status: 409, json: { error: options.refuseResume } }); return; }
+      resumed = true;
+      await route.fulfill({ json: { run: { ...run(), status: "running", resumed: 1 } } });
+      return;
+    }
+    if (body.mode === "run-list") {
+      await route.fulfill({ json: { runs: [{ ...run(), status: resumed ? "running" : "interrupted", resumable: !resumed, inputPreview: "Resume me",
+        error: "The server stopped while this run was in progress. Resume it to continue from the last completed block." }], running: resumed ? 1 : 0 } });
+      return;
+    }
+    if (body.mode === "run-status") {
+      const after = Number(body.after ?? 0);
+      if (!resumed) {
+        await route.fulfill({ json: { run: { ...run(), status: "interrupted", resumable: true, eventCount: 1,
+          error: "The server stopped while this run was in progress. Resume it to continue from the last completed block." },
+        events: after >= 1 ? [] : [{ type: "node-start", nodeId: "output", seq: 1, at: 1 }] } });
+        return;
+      }
+      await route.fulfill({ json: finished
+        ? { run: { ...run(), status: "completed", output: "Resumed result", eventCount: 3 }, events: after >= 3 ? [] : [
+          { type: "node-start", nodeId: "output", seq: 2, at: 2 }, { type: "complete", output: "Resumed result", seq: 3, at: 3 }].filter((event) => event.seq > after) }
+        : { run: { ...run(), status: "running", eventCount: 1 }, events: [] } });
+      return;
+    }
+    await route.fulfill({ status: 400, json: { error: "unexpected" } });
+  });
+  return { calls, start: () => start, finish: () => { finished = true; }, restart: () => { resumed = false; } };
+}
+
+test("a run interrupted by a server restart is resumed automatically on reconnect with the same request", async ({ page }) => {
+  await page.addInitScript(([storageKey, value]) => { if (!localStorage.getItem(storageKey as string)) localStorage.setItem(storageKey as string, JSON.stringify(value)); }, [key, pipelineState()] as const);
+  const server = await mockRestartedServer(page);
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("Resume me");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  // Resumed while following live; then the page reloads and the server restarts once more.
+  await expect.poll(() => server.calls.filter((call) => call.mode === "run-resume").length).toBe(1);
+  server.restart();
+  await page.reload();
+  await expect(page.getByText(/Reconnected to the background run|Resuming from the last completed block/).first()).toBeVisible();
+  await expect.poll(() => server.calls.filter((call) => call.mode === "run-resume").length).toBe(2);
+  const { mode: startMode, ...started } = server.start()!;
+  expect(startMode).toBe("run-start");
+  for (const resume of server.calls.filter((call) => call.mode === "run-resume")) {
+    const { mode, ...body } = resume;
+    expect(mode).toBe("run-resume");
+    // Rebuilt from the conversation exactly as the run was started, keys and all.
+    expect(body).toEqual(started);
+  }
+  server.finish();
+  await expect(page.getByText("Resumed result", { exact: true })).toBeVisible();
+  await expect.poll(() => pendingRun(page)).toBeNull();
+  expect(server.calls.filter((call) => call.mode === "run-start")).toHaveLength(1);
+});
+
+test("a resume the server refuses explains that the message can be retried", async ({ page }) => {
+  await page.addInitScript(([storageKey, value]) => localStorage.setItem(storageKey as string, JSON.stringify(value)), [key, pipelineState()] as const);
+  await mockRestartedServer(page, { refuseResume: "The pipeline, models, input or settings changed since this run started, so it cannot be resumed. Start it again instead." });
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("Edited since");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await expect(page.getByText(/could not be resumed\. The pipeline, models, input or settings changed.*Retry the last message/).first()).toBeVisible();
+  await expect.poll(() => pendingRun(page)).toBeNull();
+});
+
+test("the Runs tab marks interrupted runs resumable and resumes them into their conversation", async ({ page }) => {
+  const state = pipelineState();
+  state.conversations[0].messages = [{ id: "u1", role: "user", content: "Resume me", createdAt: 1 }];
+  await page.addInitScript(([storageKey, value]) => localStorage.setItem(storageKey as string, JSON.stringify(value)), [key, state] as const);
+  const server = await mockRestartedServer(page, { pipelineId: state.activePipelineId });
+  await page.goto("/builder?tab=runs");
+  const history = page.getByRole("region", { name: "Run history" });
+  const run = history.getByRole("listitem").filter({ hasText: "Resume me" }).first();
+  await expect(run).toContainText("Interrupted · resumable");
+  await run.getByRole("button", { expanded: false }).click();
+  await run.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect.poll(() => server.calls.find((call) => call.mode === "run-resume")).toBeTruthy();
+  const resume = server.calls.find((call) => call.mode === "run-resume")!;
+  expect(resume.runId).toBe(runId);
+  expect(resume.conversationId).toBe("c");
+  expect(resume.input).toContain("Resume me");
+  expect((resume.models as Array<{ id: string }>)[0].id).toBe("m");
+  server.finish();
+  await expect(page.getByText("Resumed result", { exact: true })).toBeVisible();
+});

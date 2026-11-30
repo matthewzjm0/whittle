@@ -1,12 +1,9 @@
 # Next session checklist
 
-Work in progress saved when the last session stopped. The three patches are UNFINISHED and UNTESTED changes from subagents that were cut off; they apply on top of commit 3a0ab2f. Delete this folder once they are merged or dropped.
+Remaining work. `share-codes.patch` is unfinished and untested. Delete this folder once everything is merged or dropped.
 
-## Pick up the unfinished features
-- [ ] **Native Anthropic and Gemini providers** (`wip/native-providers.patch`): per-model `api` field, new `lib/pipeline/provider-native.ts`, model dialog presets, key variables `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`. Finish: tool-call mapping, discovery, tests against a loopback fixture, docs (remove the "not native" limitation in `web/README.md`).
-- [ ] **Web search and Fetch page blocks** (`wip/web-search-fetch.patch`): new `lib/pipeline/web.ts`, custom block kinds `search` (SearXNG, Brave) and `fetch`. Finish: dialog UI, block marks, redirect re-validation, HTML-to-text, tests, docs, optional "Web research" blueprint.
-- [ ] **Resume interrupted runs** (`wip/resume-runs.patch`): new `lib/pipeline/checkpoint.ts`, runner `onCheckpoint`/`resumeFrom`, RunManager `resume`, budget initial spend. Finish: `run-resume` API mode, client auto-resume in `resumePendingRun` and a Resume button in the Runs tab, tests (resume equivalence, tampered snapshot, restart simulation), docs.
-- Apply with `git apply --3way wip/<name>.patch`, then run every check below.
+## Done
+- [x] Native Anthropic and Gemini providers, Web search and Fetch page blocks, resumable interrupted runs (merged; 324 self-tests, 34 browser tests). Not yet tried against the real Anthropic, Gemini, Brave or SearXNG services.
 
 ## Requested next: pipeline usability
 - [ ] **Autosave pipelines** (Settings switch, on by default): debounce ~1s after user edits, mark saved. Imported/generated pipelines stay unsaved until edited or saved (review HTTP blocks first). Update the "chat refuses to send through an unsaved pipeline" browser test (turn autosave off there) and the ARCHITECTURE invariant.

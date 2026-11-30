@@ -7,6 +7,8 @@ import { resolveDelegatedModels } from "./delegation";
 import { backEdges, reachableNodes } from "./reach";
 import { runAgentLoop } from "./agent";
 import { evaluateCheck } from "./check";
+import { decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
+import type { Branch, JoinArrival, RunCheckpoint } from "./checkpoint";
 
 export function defaultGraph(): PipelineGraph {
   return {
@@ -194,24 +196,6 @@ async function runDelegatedBlock(options: {
   return { output, completions: [...plannerResults, ...workerResults, synthesis, validation] };
 }
 
-type Branch = {
-  nodeId: string;
-  branchId: string;
-  value: string;
-  variables: Map<string, string>;
-  /** Label of the block whose output this branch carries; names the sections of joined inputs. */
-  fromLabel: string;
-  fromNodeId?: string;
-  precomputed?: CompletionResult;
-  started?: boolean;
-  /** Arriving over a cycle edge: execute immediately instead of waiting at the fan-in join. */
-  viaBackEdge?: boolean;
-  /** Drained terminal arrival: skip join buffering so late Output merges still run. */
-  forceJoin?: boolean;
-};
-
-type JoinArrival = { branchId: string; source?: string; label: string; value: string; variables: Map<string, string> };
-
 function parseWorkerPlan(text: string, workers: PipelineNode[]): Map<string, string> {
   const source = text.trim();
   const fenced = source.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -255,6 +239,15 @@ export async function* runPipeline(options: {
   customHttp?: CustomHttp;
   agentTools?: AgentTools;
   signal?: AbortSignal;
+  /**
+   * Called after each completed block with a JSON-serializable snapshot of the scheduler state
+   * (no models or keys). Pass the latest one back as `resumeFrom` to continue the run there.
+   * The event stream is unchanged. Work in flight at checkpoint time is not in the snapshot: a
+   * block that was mid-call when the process died runs again on resume (and may be billed twice).
+   */
+  onCheckpoint?: (checkpoint: RunCheckpoint) => void;
+  /** Continue from a checkpoint of this same graph and input; validated strictly. */
+  resumeFrom?: unknown;
 }): AsyncGenerator<PipelineEvent> {
   const { graph, models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools } = options;
   const checkRetries = Math.min(LIMITS.checkRetries, Math.max(1, Math.floor(options.maxCheckRetries ?? DEFAULT_CHECK_RETRIES)));
@@ -287,21 +280,34 @@ export async function* runPipeline(options: {
       sources.add(edge.from);
       joinSources.set(edge.to, sources);
     }
-    let totalUsage: TokenUsage | undefined;
-    let usageKnown = true;
-    let modelCalls = 0;
-    let totalCost = 0;
-    let costKnown = true;
     const startId = graph.nodes.find((node) => node.type === "start")!.id;
-    const branches: Branch[] = [{
+    const restored = options.resumeFrom === undefined ? undefined : decodeCheckpoint(options.resumeFrom, new Set(nodes.keys()));
+    let totalUsage: TokenUsage | undefined = restored?.totals.usage;
+    let usageKnown = restored?.totals.usageKnown ?? true;
+    let modelCalls = restored?.totals.modelCalls ?? 0;
+    let totalCost = restored?.totals.cost ?? 0;
+    let costKnown = restored?.totals.costKnown ?? true;
+    const branches: Branch[] = restored?.branches ?? [{
       nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>(), fromLabel: "Start",
     }];
-    const joins = new Map<string, JoinArrival[]>();
-    const checkFailures = new Map<string, number>();
-    const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = [];
-    let terminalOutputChars = 0;
-    let executions = 0;
+    const joins = restored?.joins ?? new Map<string, JoinArrival[]>();
+    const checkFailures = restored?.checkFailures ?? new Map<string, number>();
+    const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = restored?.terminalOutputs ?? [];
+    let terminalOutputChars = restored?.terminalOutputChars ?? 0;
+    let executions = restored?.executions ?? 0;
+    // Checkpoints are taken between blocks, where the queue is consistent. A block that was
+    // mid-call when the process died is not in any checkpoint and runs again on resume.
+    let completedSinceCheckpoint = false;
+    const checkpoint = () => {
+      if (!options.onCheckpoint || !completedSinceCheckpoint) return;
+      completedSinceCheckpoint = false;
+      options.onCheckpoint(encodeCheckpoint({
+        executions, branches, joins, checkFailures, terminalOutputs, terminalOutputChars,
+        totals: { modelCalls, usageKnown, cost: totalCost, costKnown, ...(totalUsage ? { usage: totalUsage } : {}) },
+      }));
+    };
     while (branches.length || joins.size) {
+      checkpoint();
       checkAbort(signal);
       if (!branches.length) {
         // Drain pass for joins still waiting when every branch has finished. A non-Output join
@@ -489,6 +495,7 @@ export async function* runPipeline(options: {
         ...(branch.branchId === "1" ? {} : { branchId: branch.branchId }),
         ...(nodeUsageKnown && nodeUsage ? { usage: nodeUsage } : {}),
       };
+      completedSinceCheckpoint = true;
       checkAbort(signal);
       if (node.type === "output") {
         const terminal = { branchId: branch.branchId, label: node.label || "Output", output: value };
@@ -553,6 +560,7 @@ export async function* runPipeline(options: {
         });
       }
     }
+    checkpoint();
     if (!terminalOutputs.length) throw new PipelineError("graph");
     const output = terminalOutputs.length === 1 ? terminalOutputs[0].output
       : terminalOutputs.map(({ branchId, label, output: branchOutput }) => `Branch ${branchId} (${label}):\n${branchOutput}`).join("\n\n");

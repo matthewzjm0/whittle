@@ -5,7 +5,16 @@
 // history (status, events, output, usage) is saved as one JSON file per run in the runs folder
 // so it survives a server restart; nothing in those files contains API keys. A run that was in
 // progress when the server stopped is marked "interrupted" on the next start.
-import { randomUUID } from "node:crypto";
+//
+// Resuming: while a run executes, the runner's latest checkpoint (scheduler state after the last
+// completed block; text and counters only, no keys) is saved with the run, together with a hash
+// of the keyless request (graph, custom blocks, models without keys, input, settings). An
+// interrupted run with a checkpoint is "resumable": the client resends the full request, keys
+// included, and if its hash matches the run continues under the same id from that checkpoint,
+// with its budget spend carried over. A block that was mid-call when the server died is not in
+// the checkpoint and runs again, so that call may be billed twice. The spend carried over is the
+// last one saved, which already counts such calls, so caps stay conservative.
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { AgentTools, Complete, CustomBlockDefinition, CustomHttp, PipelineEvent, PipelineGraph, StudioModel, TokenUsage } from "./types";
@@ -16,6 +25,8 @@ import { validateRequest } from "./validation";
 import { validateRunBudget, withRunBudget } from "./budget";
 import type { BudgetSpend, RunBudget } from "./budget";
 import { parseCustomEndpoint } from "./endpoint";
+import { CHECKPOINT_MAX_CHARS, decodeCheckpoint } from "./checkpoint";
+import type { RunCheckpoint } from "./checkpoint";
 
 export type RunStatus = "running" | "completed" | "failed" | "stopped" | "interrupted";
 
@@ -45,12 +56,20 @@ export type RunSummary = {
   notify?: { webhook: boolean; error?: string; sentAt?: number };
   /** False when the runs folder is unavailable and history lives in memory only. */
   persisted: boolean;
+  /** Interrupted with a saved checkpoint: resend the same request with `run-resume` to continue. */
+  resumable?: boolean;
+  /** How many times this run was resumed after a restart. */
+  resumed?: number;
+  /** Reserved output tokens per model call, as started; a resume must resend the same value. */
+  maxOutputTokens?: number;
 };
 
 type RunRecord = RunSummary & {
   input: string;
   events: RunEvent[];
   webhookUrl?: string;
+  checkpoint?: RunCheckpoint;
+  requestHash?: string;
 };
 
 export type RunStartRequest = {
@@ -111,10 +130,12 @@ function diskEvent(event: RunEvent): RunEvent {
 }
 
 function summarize(record: RunRecord): RunSummary {
-  const summary: RunSummary & Partial<Pick<RunRecord, "input" | "events" | "webhookUrl">> = { ...record };
+  const summary: RunSummary & Partial<Pick<RunRecord, "input" | "events" | "webhookUrl" | "checkpoint" | "requestHash">> = { ...record };
   delete summary.input;
   delete summary.events;
   delete summary.webhookUrl;
+  delete summary.checkpoint;
+  delete summary.requestHash;
   return summary;
 }
 
@@ -155,6 +176,71 @@ export function validateRunStart(value: Record<string, unknown>): RunStartReques
     ...(value.webhookUrl === undefined ? {} : { webhookUrl: value.webhookUrl as string }),
     ...(value.runId === undefined ? {} : { runId: value.runId as string }),
   };
+}
+
+/** Sorted-key JSON, so the hash does not depend on property order. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Field names that hold credentials; their values never enter the hash (rotating a key keeps a run resumable). */
+const SECRET_FIELD = /^(?:apiKey|secret|password|token|accessToken)$/i;
+
+/** Drops secrets: API keys anywhere, and header values (their names stay part of the hash). */
+function keyless(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(keyless);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (SECRET_FIELD.test(key)) continue;
+    out[key] = key === "headers" && item && typeof item === "object" && !Array.isArray(item) ? Object.keys(item).sort() : keyless(item);
+  }
+  return out;
+}
+
+/** The graph as the runner sees it: canvas positions and wire curves do not change what a run computes. */
+function executableGraph(graph: PipelineGraph): unknown {
+  return {
+    nodes: graph.nodes.map((node) => {
+      const copy: Partial<typeof node> = { ...node };
+      delete copy.x;
+      delete copy.y;
+      return copy;
+    }),
+    edges: graph.edges.map((edge) => {
+      const copy: Partial<typeof edge> = { ...edge };
+      delete copy.curve;
+      return copy;
+    }),
+  };
+}
+
+/**
+ * Hash of everything that decides what a run computes, without keys: graph, custom blocks,
+ * models, input and run settings. A resume is only accepted when the resent request matches.
+ * Run limits are not part of it (a resume keeps the limits the run started with), nor is the
+ * provider timeout or the webhook.
+ */
+export function runRequestHash(request: RunStartRequest): string {
+  return createHash("sha256").update(canonical(keyless({
+    graph: executableGraph(request.graph), customBlocks: request.customBlocks ?? [], models: request.models, input: request.input,
+    maxOutputTokens: request.maxOutputTokens, maxCheckRetries: request.maxCheckRetries,
+  }))).digest("hex");
+}
+
+/** Saved spend read back from disk is untrusted; anything malformed makes the run not resumable. */
+function validateSpend(value: unknown): BudgetSpend {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new PipelineError("checkpoint");
+  const { cost, costKnown, modelCalls, elapsedMs } = value as Record<string, unknown>;
+  const finite = (item: unknown): item is number => typeof item === "number" && Number.isFinite(item) && item >= 0;
+  if (!finite(cost) || typeof costKnown !== "boolean" || !Number.isSafeInteger(modelCalls) || (modelCalls as number) < 0
+    || !finite(elapsedMs)) throw new PipelineError("checkpoint");
+  return { cost, costKnown, modelCalls: modelCalls as number, elapsedMs };
 }
 
 export function validateRunId(value: unknown): string {
@@ -210,7 +296,11 @@ export class RunManager {
           if (!raw || raw.id !== id || typeof raw.status !== "string" || !Array.isArray(raw.events)) continue;
           if (raw.status === "running") {
             raw.status = "interrupted";
-            raw.error = "The server stopped while this run was in progress. Start it again to re-run it from the beginning.";
+            const resumable = raw.checkpoint !== undefined && typeof raw.requestHash === "string";
+            raw.resumable = resumable;
+            raw.error = resumable
+              ? "The server stopped while this run was in progress. Resume it to continue from the last completed block."
+              : "The server stopped while this run was in progress. Start it again to re-run it from the beginning.";
             raw.finishedAt = raw.updatedAt;
             this.records.set(id, { ...raw, persisted: true });
             await this.save(id);
@@ -263,10 +353,51 @@ export class RunManager {
       eventCount: 0, events: [],
       ...(request.webhookUrl ? { webhookUrl: request.webhookUrl, notify: { webhook: true } } : {}),
       persisted: this.persisted,
+      maxOutputTokens: request.maxOutputTokens,
+      requestHash: runRequestHash(request),
     };
     this.records.set(id, record);
     const controller = new AbortController();
     const done = this.execute(record, request, controller.signal).finally(() => { this.live.delete(id); });
+    this.live.set(id, { controller, done });
+    this.schedule(id);
+    return summarize(record);
+  }
+
+  /**
+   * Continues an interrupted run from its saved checkpoint. The request must be resent in full
+   * (keys were never stored) and must match the original by hash. The run keeps its id, its
+   * events continue, and its original budget applies with the spend before the restart counted.
+   */
+  async resume(id: string, request: RunStartRequest): Promise<RunSummary> {
+    await this.load();
+    const record = this.records.get(id);
+    if (!record) throw new PipelineError("runMissing");
+    if (this.live.has(id) || record.status !== "interrupted" || !record.resumable || !record.checkpoint || !record.requestHash) {
+      throw new PipelineError("runNotResumable");
+    }
+    if (runRequestHash(request) !== record.requestHash) throw new PipelineError("runMismatch");
+    if (this.live.size >= (this.options.concurrent ?? RUN_LIMITS.concurrent)) throw new PipelineError("runBusy");
+    const checkpoint = record.checkpoint;
+    // Fail before changing the record if the saved state is unusable.
+    if (JSON.stringify(checkpoint).length > CHECKPOINT_MAX_CHARS) throw new PipelineError("checkpoint");
+    decodeCheckpoint(checkpoint, new Set(request.graph.nodes.map((node) => node.id)));
+    const spend = validateSpend(record.spend);
+    let budget: RunBudget;
+    try { budget = validateRunBudget(record.budget); } catch { throw new PipelineError("checkpoint"); }
+    record.spend = spend;
+    record.budget = budget;
+    record.status = "running";
+    record.resumable = false;
+    record.resumed = (record.resumed ?? 0) + 1;
+    delete record.error;
+    delete record.finishedAt;
+    delete record.stoppedBy;
+    record.updatedAt = this.now();
+    if (request.webhookUrl) { record.webhookUrl = request.webhookUrl; record.notify = { webhook: true }; }
+    const controller = new AbortController();
+    const done = this.execute(record, { ...request, budget }, controller.signal, checkpoint)
+      .finally(() => { this.live.delete(id); });
     this.live.set(id, { controller, done });
     this.schedule(id);
     return summarize(record);
@@ -307,8 +438,9 @@ export class RunManager {
     record.updatedAt = this.now();
   }
 
-  private async execute(record: RunRecord, request: RunStartRequest, stopSignal: AbortSignal): Promise<void> {
-    const budget = withRunBudget(this.options.complete(request.timeoutMs), request.budget ?? {}, stopSignal, this.now);
+  private async execute(record: RunRecord, request: RunStartRequest, stopSignal: AbortSignal, resumeFrom?: RunCheckpoint): Promise<void> {
+    const budget = withRunBudget(this.options.complete(request.timeoutMs), request.budget ?? {}, stopSignal, this.now,
+      resumeFrom ? record.spend : undefined);
     try {
       const agentTools = await this.options.agentTools?.();
       for await (const event of runPipeline({
@@ -318,6 +450,15 @@ export class RunManager {
         complete: budget.complete, customHttp: this.options.customHttp,
         ...(agentTools ? { agentTools } : {}),
         signal: budget.signal,
+        // Checkpoints only help when history is on disk: a memory-only manager never outlives a restart.
+        ...(this.options.dir && this.persisted ? {
+          onCheckpoint: (checkpoint: RunCheckpoint) => {
+            record.checkpoint = checkpoint;
+            record.spend = budget.spent();
+            this.schedule(record.id);
+          },
+        } : {}),
+        ...(resumeFrom ? { resumeFrom } : {}),
       })) {
         const stopped = budget.stopReason();
         const final = event.type === "error" && stopped ? { ...event, error: stopped.message } : event;
@@ -347,6 +488,8 @@ export class RunManager {
     } finally {
       budget.dispose();
       record.spend = budget.spent();
+      // Only an interrupted run needs its checkpoint; a settled one never resumes.
+      delete record.checkpoint;
       record.finishedAt = this.now();
       record.updatedAt = record.finishedAt;
       await this.notify(record);

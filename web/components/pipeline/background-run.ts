@@ -1,4 +1,3 @@
-import type { PipelineEvent } from "../../lib/pipeline";
 import type { RunBudget } from "../../lib/pipeline/budget";
 import type { RunSummary, RunEvent } from "../../lib/pipeline/jobs";
 import type { RunSettings } from "./studio-state";
@@ -37,6 +36,11 @@ export async function startBackgroundRun(body: Record<string, unknown>, signal?:
   return (await call<{ run: RunSummary }>({ ...body, mode: "run-start" }, signal)).run;
 }
 
+/** Continues an interrupted run. The body is the same as run-start's (keys included) and must match the original. */
+export async function resumeBackgroundRun(body: Record<string, unknown>, signal?: AbortSignal): Promise<RunSummary> {
+  return (await call<{ run: RunSummary }>({ ...body, mode: "run-resume" }, signal)).run;
+}
+
 export async function stopBackgroundRun(runId: string): Promise<boolean> {
   return (await call<{ stopped: boolean }>({ mode: "run-stop", runId })).stopped;
 }
@@ -69,7 +73,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
  */
 export async function followBackgroundRun(
   runId: string,
-  onEvent: (event: PipelineEvent) => void,
+  onEvent: (event: RunEvent) => void,
   options: { signal: AbortSignal; after?: number; intervalMs?: number; hiddenIntervalMs?: number },
 ): Promise<RunSummary> {
   let after = options.after ?? 0;

@@ -87,6 +87,9 @@ const errors = {
   runBusy: [429, "Too many background runs are already in progress. Wait for one to finish or stop one."],
   runActive: [409, "Stop this run before deleting it."],
   runMissing: [404, "That run was not found. It may have been deleted or pruned from history."],
+  checkpoint: [400, "The saved run checkpoint is invalid or too large. Start the run again."],
+  runNotResumable: [409, "This run cannot be resumed. Only interrupted runs with a saved checkpoint can continue; start it again instead."],
+  runMismatch: [409, "The pipeline, models, input or settings changed since this run started, so it cannot be resumed. Start it again instead."],
   origin: [403, "A same-origin POST request is required."],
   media: [415, "Content-Type must be application/json."],
 } as const;

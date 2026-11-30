@@ -42,9 +42,9 @@ export function runManager(): RunManager {
   return holder[RUN_MANAGER_KEY]!;
 }
 
-const RUN_MODES = new Set(["run-start", "run-status", "run-list", "run-stop", "run-delete"]);
+const RUN_MODES = new Set(["run-start", "run-status", "run-list", "run-stop", "run-delete", "run-resume"]);
 
-/** Background-run API: start, poll, list, stop and delete runs that outlive the request. */
+/** Background-run API: start, resume, poll, list, stop and delete runs that outlive the request. */
 export async function handleRunRequest(body: Record<string, unknown>, manager: RunManager): Promise<unknown> {
   await manager.load();
   const only = (keys: string[]) => {
@@ -53,6 +53,11 @@ export async function handleRunRequest(body: Record<string, unknown>, manager: R
   switch (body.mode) {
     case "run-start":
       return { run: await manager.start(validateRunStart(body)) };
+    case "run-resume": {
+      // The same body as run-start (keys included: they were never stored), plus the run to continue.
+      const runId = validateRunId(body.runId);
+      return { run: await manager.resume(runId, validateRunStart(body)) };
+    }
     case "run-status": {
       only(["mode", "runId", "after"]);
       const after = body.after === undefined ? 0 : body.after;

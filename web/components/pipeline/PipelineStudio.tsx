@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, reachableNodes, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
+import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableNodes, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
 import type { CustomBlockDefinition, DelegationAuto, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { Field } from "./Field";
 import { ModelDialog } from "./ModelDialog";
@@ -23,13 +23,15 @@ import { extractHtmlDocument } from "./html-preview";
 import type { GeneratedPipeline } from "./pipeline-generator";
 import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
-  resolveOutputTokens, responseModeInstruction,
+  resolveOutputTokens,
 } from "./response-settings";
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
-import { BackgroundRunError, followBackgroundRun, notifyRunFinished, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
+import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
+import type { RunSummary as BackgroundRunSummary } from "./background-run";
+import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
 import type { ChatMessage, Conversation, PendingRun, SavedPipeline, StudioState } from "./studio-state";
 import s from "./studio.module.css";
 
@@ -207,9 +209,9 @@ export function PipelineStudio() {
   const selectedNode = canvasGraph.nodes.find((n) => n.id === selectedId);
   const selectedCustomBlock = selectedNode?.type === "custom" ? state.customBlocks.find((block) => block.id === selectedNode.customBlockId) : undefined;
   const context = conversation ? chatContext(conversation) : [];
-  const chatPipelineModels = chatPipeline ? reachableModelCalls(chatPipeline.graph, state.customBlocks, state.models)
-    .flatMap((call) => { const model = state.models.find((item) => item.id === call.modelId); return model ? [{ ...call, prompt: [call.prompt, responseModeInstruction(state.responseMode)].filter(Boolean).join("\n\n"), model }] : []; }) : [];
-  const fitOptions = { pipeline: chatUsesPipeline, model: chatModel, pipelineModels: chatPipelineModels, responseMode: state.responseMode, outputTokensMode: state.outputTokensMode, maxOutputTokens: state.maxOutputTokens };
+  // Shared with background-run resume (run-request.ts), so a resumed run rebuilds the same request.
+  const fitOptions = chatFitOptions(state, conversation);
+  const chatPipelineModels = fitOptions.pipelineModels;
   const nextFit = conversation ? fitChatContext(conversation, [...conversation.messages, ...(draft.trim() || currentAttachments.length ? [{ id: "draft", role: "user" as const, content: pendingContent, createdAt: 0 }] : [])], fitOptions) : undefined;
   const nextContext = nextFit?.messages ?? [];
   const pipelineInput = formatPipelineChatInput(nextContext);
@@ -579,34 +581,60 @@ export function PipelineStudio() {
     return result;
   }
 
-  /** Follows a background run to its result; aborting the controller only stops following. */
-  async function followRunToResult(runId: string, graph: PipelineGraph, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
+  /**
+   * Continues a run the server marked interrupted after a restart, by resending the request built
+   * exactly as it was started (keys are never stored on the server). Returns when the run is
+   * running again; throws a message suggesting a retry when it cannot continue.
+   */
+  async function resumeInterruptedRun(run: BackgroundRunSummary, conversationId: string, signal: AbortSignal): Promise<void> {
+    const current = stateRef.current;
+    const conversation = current.conversations.find((c) => c.id === conversationId);
+    const body = conversation && run.maxOutputTokens !== undefined ? resumeRunBody(current, conversation, run.id, run.pipelineId, run.maxOutputTokens) : undefined;
+    if (!body) throw new Error("The server restarted during this background run. It could continue from its last completed block, but its conversation or pipeline is no longer in this browser. Retry the last message to run it again.");
+    setStatus(`The server restarted during "${run.pipelineName}". Resuming from the last completed block…`);
+    try {
+      await resumeBackgroundRun(body, signal);
+    } catch (error) {
+      if (!(error instanceof BackgroundRunError) || error.status >= 500 || error.status === 429) throw error;
+      // Another tab may have resumed it first: then just keep following.
+      const latest = await getBackgroundRun(run.id, Number.MAX_SAFE_INTEGER, signal).catch(() => undefined);
+      if (latest?.run.status === "running") return;
+      throw new Error(`The server restarted during this background run and it could not be resumed. ${error.message} Retry the last message to run it again.`);
+    }
+  }
+
+  /** Follows a background run to its result, resuming it after a server restart; aborting the controller only stops following. */
+  async function followRunToResult(runId: string, graph: PipelineGraph, controller: AbortController, conversationId: string): Promise<{ text: string; usage?: TokenUsage }> {
     let result: { text: string; usage?: TokenUsage } | undefined;
-    const final = await followBackgroundRun(runId, (event) => {
-      result = applyPipelineEvent(event, graph, controller.signal.aborted || userStoppedRef.current) ?? result;
-    }, { signal: controller.signal });
-    // The run record holds the complete output even when saved history clipped intermediate events.
-    if (final.status === "completed") return final.output !== undefined ? { text: final.output, usage: final.usage ?? result?.usage } : result ?? { text: "" };
-    throw new Error(final.error || "The background run did not finish.");
+    let after = 0;
+    for (let resumes = 0; ; resumes++) {
+      const final = await followBackgroundRun(runId, (event) => {
+        after = Math.max(after, event.seq);
+        result = applyPipelineEvent(event, graph, controller.signal.aborted || userStoppedRef.current) ?? result;
+      }, { signal: controller.signal, after });
+      // The run record holds the complete output even when saved history clipped intermediate events.
+      if (final.status === "completed") return final.output !== undefined ? { text: final.output, usage: final.usage ?? result?.usage } : result ?? { text: "" };
+      if (final.status === "interrupted" && final.resumable && !userStoppedRef.current && resumes < 5) {
+        await resumeInterruptedRun(final, conversationId, controller.signal);
+        continue;
+      }
+      if (final.status === "interrupted") throw new Error(`${final.error || "The server stopped while this run was in progress."} Retry the last message to run it again.`);
+      throw new Error(final.error || "The background run did not finish.");
+    }
   }
 
   async function runPipelineInBackground(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number,
     controller: AbortController, conversationId: string, pipeline: SavedPipeline): Promise<{ text: string; usage?: TokenUsage }> {
-    const settings = state.runSettings;
     // The ID is chosen here and recorded on the conversation before the request, so a reload or Stop while the
     // start request is in flight can still find (and stop or collect) the run.
     const runId = crypto.randomUUID();
     backgroundRunRef.current = runId;
     const pendingRun: PendingRun = { runId, startedAt: wallClock(), pipelineName: pipeline.name.slice(0, 128) };
     updateConversation({ pendingRun }, conversationId);
-    await startBackgroundRun({
-      graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs,
-      budget: runBudgetFromSettings(settings), pipelineName: pipeline.name.slice(0, 128), pipelineId: pipeline.id.slice(0, 128), conversationId: conversationId.slice(0, 128),
-      runId, ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
-    });
+    await startBackgroundRun(backgroundRunBody(state, { graph, customBlocks, input, maxOutputTokens }, { runId, pipeline, conversationId }));
     if (userStoppedRef.current) void stopBackgroundRun(runId).catch(() => {});
     else setStatus(`Running "${pipeline.name}" in the background. You can close this tab; the reply will be here when you come back.`);
-    return followRunToResult(runId, graph, controller);
+    return followRunToResult(runId, graph, controller, conversationId);
   }
 
   /** Appends a reply, captures an HTML artifact and reports status. Shared by live and reconnected runs. */
@@ -741,20 +769,7 @@ export function PipelineStudio() {
       let responseName: string;
       if (chatUsesPipeline && chatPipeline) {
         const selectedPipeline = chatPipeline;
-        const graphWithSystem: PipelineGraph = {
-          ...selectedPipeline.graph,
-          nodes: selectedPipeline.graph.nodes.map((node) => {
-            if (!conversation.system.trim()) return node;
-            if (node.type === "model" || node.type === "agent" || node.type === "delegated") {
-              return { ...node, prompt: [conversation.system.trim(), node.prompt].filter(Boolean).join("\n\n") };
-            }
-            return node;
-          }),
-        };
-        const graph = applyResponseModeToGraph(graphWithSystem, state.responseMode);
-        const customBlocks = applyResponseModeToCustomBlocks(state.customBlocks.map((block) => block.action.kind === "model" && conversation.system.trim()
-          ? { ...block, action: { ...block.action, prompt: [conversation.system.trim(), block.action.prompt].filter(Boolean).join("\n\n") } }
-          : block), state.responseMode);
+        const { graph, customBlocks } = chatPipelineGraph(state, conversation, selectedPipeline);
         const result = state.runSettings.background
           ? await runPipelineInBackground(graph, customBlocks, serializedInput, chatOutputTokens, controller, id, selectedPipeline)
           : await streamPipelineEvents(graph, customBlocks, serializedInput, chatOutputTokens, controller);
@@ -787,12 +802,39 @@ export function PipelineStudio() {
   }
 
   /** After a reload, picks up the newest background run whose reply has not arrived and follows it to the end. */
+  // A run is resumed from history by marking its conversation pending and asking the effect below
+  // to collect that conversation first; collecting resumes an interrupted run on its own.
+  const historyResumeRef = useRef<{ conversationId: string; status: string } | null>(null);
+  const [historyResumeTick, setHistoryResumeTick] = useState(0);
+
+  /** Resumes an interrupted run from the Runs tab: it is collected into its conversation like a reconnected run. */
+  function resumeFromHistory(run: BackgroundRunSummary) {
+    const target = run.conversationId ? state.conversations.find((c) => c.id === run.conversationId) : undefined;
+    if (!target) return;
+    if (requestRef.current || busy) { setError("Wait for the current reply to finish, or stop it, before resuming another run."); return; }
+    const pendingRun: PendingRun = { runId: run.id, startedAt: run.createdAt, pipelineName: run.pipelineName.slice(0, 128) };
+    updateConversation({ pendingRun }, target.id);
+    setState((previous) => ({ ...previous, activeConversationId: target.id }));
+    setTab("chat");
+    historyResumeRef.current = { conversationId: target.id, status: `Resuming the interrupted run of "${run.pipelineName}" from its last completed block…` };
+    setHistoryResumeTick((tick) => tick + 1);
+  }
+
+  /**
+   * After a reload, picks up the newest background run whose reply has not arrived and follows it
+   * to the end, resuming it if a server restart interrupted it.
+   */
   const resumePendingRun = useEffectEvent(async () => {
     if (requestRef.current) return;
     const current = stateRef.current;
-    const pending = current.conversations.filter((c) => c.pendingRun).sort((a, b) => b.pendingRun!.startedAt - a.pendingRun!.startedAt)[0];
+    const preferred = historyResumeRef.current;
+    historyResumeRef.current = null;
+    const pending = current.conversations.find((c) => c.id === preferred?.conversationId && c.pendingRun)
+      ?? current.conversations.filter((c) => c.pendingRun).sort((a, b) => b.pendingRun!.startedAt - a.pendingRun!.startedAt)[0];
     if (!pending?.pendingRun) return;
-    const { runId, pipelineName } = pending.pendingRun;
+    const pendingRun = pending.pendingRun;
+    const status = preferred?.conversationId === pending.id ? preferred.status : undefined;
+    const { runId, pipelineName } = pendingRun;
     const conversationId = pending.id;
     const pipeline = current.pipelines.find((item) => item.id === pending.pipelineId);
     const graph: PipelineGraph = pipeline?.graph ?? { nodes: [], edges: [] };
@@ -800,11 +842,11 @@ export function PipelineStudio() {
     backgroundRunRef.current = runId; userStoppedRef.current = false;
     let keepPending = false;
     setBusy("chat"); setError("");
-    setStatus(`Reconnected to the background run of "${pipelineName}". It kept running while this page was closed.`);
+    setStatus(status ?? `Reconnected to the background run of "${pipelineName}". It kept running while this page was closed.`);
     setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); setWorkerInputs({}); setWorkerInputPipelineId(pipeline?.id ?? null);
     if (pipeline) runMetrics.begin(pipeline, current.customBlocks);
     try {
-      const result = await followRunToResult(runId, graph, controller);
+      const result = await followRunToResult(runId, graph, controller, conversationId);
       const messages = stateRef.current.conversations.find((c) => c.id === conversationId)?.messages ?? [];
       deliverReply(conversationId, messages, result.text, pipelineName, result.usage, pending.title);
       if (stateRef.current.runSettings.notifyBrowser) notifyRunFinished(`Whittle: "${pipelineName}" finished`, result.text);
@@ -812,7 +854,7 @@ export function PipelineStudio() {
       if (controller.signal.aborted && !userStoppedRef.current) keepPending = true;
       else if (userStoppedRef.current) { settleRunningNodes("stopped"); setStatus("Background run stopped. You can retry the last message."); }
       else if (e instanceof BackgroundRunError && e.status === 404) {
-        setError(wallClock() - pending.pendingRun.startedAt < 120_000
+        setError(wallClock() - pendingRun.startedAt < 120_000
           ? "This conversation's background run never reached the server (the page closed while it was starting). Retry the last message to run it."
           : "This conversation's background run is no longer on the server (it was deleted, pruned, or the run history folder was cleared). Retry the last message to run it again.");
         setStatus("Background run not found.");
@@ -826,7 +868,7 @@ export function PipelineStudio() {
     }
   });
 
-  useEffect(() => { if (ready) void resumePendingRun(); }, [ready]);
+  useEffect(() => { if (ready) void resumePendingRun(); }, [ready, historyResumeTick]);
 
   function saveModel(model: StudioModel) {
     setState((prev) => ({ ...prev, models: prev.models.some((m) => m.id === model.id) ? prev.models.map((m) => m.id === model.id ? model : m) : [...prev.models, model] }));
@@ -1035,7 +1077,9 @@ export function PipelineStudio() {
               <div><span className={s.eyebrow}>BACKGROUND RUNS</span><h1>Run history</h1></div>
             </div>
             <RunHistory hasConversation={(id) => state.conversations.some((c) => c.id === id)}
-              onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
+              onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }}
+              canResume={(run) => !!run.conversationId && state.conversations.some((c) => c.id === run.conversationId) && state.pipelines.some((p) => p.id === run.pipelineId)}
+              onResume={resumeFromHistory} />
           </> : tab === "settings" ? <>
             <div className={s.pageToolbar}>
               <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
