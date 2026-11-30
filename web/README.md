@@ -49,7 +49,7 @@ npm run lint
 - **All model steps send and receive plain text.** Attachments become part of the prompt text on send.
 - **Cost figures are estimates or provider-reported numbers**, not verified billing; delegated workers do not report per-call usage.
 - **No multi-user story**, no server-side persistence, no auth. Workspace data lives in one browser.
-- The auto pipeline generator produces a *draft* that must be reviewed and saved before it can run in chat.
+- Imported and pasted pipelines arrive as *drafts* that must be reviewed and saved before they can run in chat. (The auto pipeline generator, hidden unless `NEXT_PUBLIC_WHITTLE_TEMPLATES=true`, produces drafts too.)
 
 ## License
 
