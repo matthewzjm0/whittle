@@ -102,7 +102,7 @@ export function registerModelToolsTests(test: Test): void {
       const seen: Seen[] = [];
       const webResearch: WebResearchConfig = { provider: "searxng", baseUrl: server.url("/searx/") };
       const events = await collect({
-        graph: modelGraph(), webResearch, customHttp: createCustomHttp({ allowLoopback: true }),
+        graph: modelGraph(), webResearch, customHttp: createCustomHttp({ allowLoopback: true, loopbackFromData: true }),
         complete: scripted([toolCall("c1", "web_search", { query: "otters sleeping", count: 3 }), toolCall("c2", "fetch_page", { url: server.url("/page") }), answer("Otters hold hands.")], seen),
       });
       const last = events.at(-1)!;
@@ -119,11 +119,21 @@ export function registerModelToolsTests(test: Test): void {
       // A failing tool call goes back to the model as text; the run continues.
       const failSeen: Seen[] = [];
       const recovered = await collect({
-        graph: modelGraph(), webResearch, customHttp: createCustomHttp({ allowLoopback: true }),
+        graph: modelGraph(), webResearch, customHttp: createCustomHttp({ allowLoopback: true, loopbackFromData: true }),
         complete: scripted([toolCall("c1", "fetch_page", { url: server.url("/missing") }), answer("done")], failSeen),
       });
       assert.equal(recovered.at(-1)!.output, "done");
       assert.match(failSeen[1].messages.at(-1)!.content, /^Error: /);
+      // Loopback is for the configured search service only: a model can never point fetch_page at this machine,
+      // even with PIPELINE_ALLOW_LOOPBACK on (a fetched page could tell it to probe local services).
+      const probeSeen: Seen[] = [];
+      const probed = server.hits.length;
+      await collect({
+        graph: modelGraph(), webResearch, customHttp: createCustomHttp({ allowLoopback: true }),
+        complete: scripted([toolCall("c1", "fetch_page", { url: server.url("/page") }), answer("done")], probeSeen),
+      });
+      assert.match(probeSeen[1].messages.at(-1)!.content, /^Error: Loopback endpoints are disabled/);
+      assert.equal(server.hits.length, probed, "the local service was never contacted");
     } finally { await server.close(); }
   });
 

@@ -10,6 +10,9 @@ import type { Schedule } from "../lib/server/schedules";
 import { McpToolError } from "../cli/mcp/handlers";
 import { SetupError } from "../cli/engine";
 import { PipelineFileError } from "../components/pipeline/pipeline-file";
+import { runPipeline } from "../lib/pipeline/runner";
+import { backEdges } from "../lib/pipeline/reach";
+import type { Complete, PipelineEdge, PipelineEvent, PipelineGraph, PipelineNode, StudioModel } from "../lib/pipeline/types";
 
 type Test = (name: string, run: () => void | Promise<void>) => void;
 
@@ -124,5 +127,51 @@ export function registerReviewTwoTests(test: Test) {
     assert.equal(views[1].last, undefined);
     scheduler.stop();
     assert.ok(validateScheduleInput(base, "UTC"));
+  });
+
+  test("review 2: a join uses only the latest output of a source that a retry loop re-ran", async () => {
+    const node = (id: string, type: PipelineNode["type"], extra: Partial<PipelineNode> = {}): PipelineNode => ({ id, type, x: 0, y: 0, label: id, ...extra });
+    const model: StudioModel = { id: "m", name: "M", model: "x", baseUrl: "https://api.example.com/v1", contextWindow: 100_000 };
+    let calls = 0;
+    const joinInputs: string[] = [];
+    const complete: Complete = async (_model, messages) => {
+      calls += 1;
+      const system = messages.find((message) => message.role === "system")?.content ?? "";
+      if (system === "J") joinInputs.push(messages.at(-1)!.content);
+      return { text: `${system}#${calls}`, usage: { input: 1, output: 1 } };
+    };
+    // S feeds the join J and a Check whose fail edge re-runs A → S; B is J's other input.
+    const graph: PipelineGraph = {
+      nodes: [node("start", "start"), node("A", "model", { modelId: "m", prompt: "A" }), node("S", "model", { modelId: "m", prompt: "S" }),
+        node("K", "check", { checkOperator: "contains", value: "#4", checkRetries: 3 }), node("B", "model", { modelId: "m", prompt: "B" }),
+        node("J", "model", { modelId: "m", prompt: "J" }), node("out", "output"), node("out2", "output")],
+      edges: ([["start", "A", "out"], ["start", "B", "out"], ["A", "S", "out"], ["S", "J", "out"], ["S", "K", "out"], ["K", "A", "fail"],
+        ["K", "out2", "pass"], ["B", "J", "out"], ["J", "out", "out"]] as const).map(([from, to, port], index) => ({ id: `e${index}`, from, to, port })),
+    };
+    const events: PipelineEvent[] = [];
+    for await (const event of runPipeline({ graph, models: [model], input: "in", maxOutputTokens: 16, complete, maxCheckRetries: 3 })) events.push(event);
+    assert.equal(events.at(-1)!.type, "complete", JSON.stringify(events.at(-1)));
+    assert.equal(joinInputs.length, 1);
+    assert.match(joinInputs[0], /S#4/);
+    assert.doesNotMatch(joinInputs[0], /S#2/, "the rejected first attempt is not merged");
+  });
+
+  test("review 2: loop edges do not depend on the order edges are stored in", () => {
+    const node = (id: string, type: PipelineNode["type"]): PipelineNode => ({ id, type, x: 0, y: 0, label: id });
+    const edge = (id: string, from: string, to: string, port: PipelineEdge["port"] = "out"): PipelineEdge => ({ id, from, to, port });
+    const permutations = (edges: PipelineEdge[]) => [edges, [...edges].reverse(), [...edges.slice(1), edges[0]], [...edges].sort((a, b) => (a.to < b.to ? 1 : -1))];
+    // A loop entered at two blocks (P feeds both M1 and M2, which join at J): the retry edge is the loop edge.
+    const twoEntries: PipelineGraph = {
+      nodes: ["start", "P", "M1", "M2", "J", "C", "out"].map((id) => node(id, id === "start" ? "start" : id === "C" ? "check" : id === "out" ? "output" : "model")),
+      edges: [edge("e0", "start", "P"), edge("e1", "P", "M1"), edge("e2", "P", "M2"), edge("e3", "M1", "J"), edge("e4", "M2", "J"),
+        edge("e5", "J", "C"), edge("e6", "C", "out", "pass"), edge("e7", "C", "M1", "fail")],
+    };
+    for (const edges of permutations(twoEntries.edges)) assert.deepEqual([...backEdges({ ...twoEntries, edges })], ["e7"]);
+    // Check → Fix → back into Check: the edge returning into the Check is the loop edge, so the Check is no join.
+    const fixLoop: PipelineGraph = {
+      nodes: ["start", "W", "C", "F", "out"].map((id) => node(id, id === "start" ? "start" : id === "C" ? "check" : id === "out" ? "output" : "model")),
+      edges: [edge("a", "start", "W"), edge("b", "W", "C"), edge("c", "C", "F", "fail"), edge("d", "F", "C"), edge("e", "C", "out", "pass")],
+    };
+    for (const edges of permutations(fixLoop.edges)) assert.deepEqual([...backEdges({ ...fixLoop, edges })], ["d"]);
   });
 }

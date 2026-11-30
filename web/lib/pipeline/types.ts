@@ -153,6 +153,8 @@ export interface CustomHttpRequest {
   value: string;
   variables: ReadonlyMap<string, string>;
   signal: AbortSignal;
+  /** The URL was chosen by a model (fetch_page tool): loopback is never allowed, even with PIPELINE_ALLOW_LOOPBACK. */
+  untrustedUrl?: boolean;
 }
 
 export type CustomHttp = (request: CustomHttpRequest) => Promise<string>;

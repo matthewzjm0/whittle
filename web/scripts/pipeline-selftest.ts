@@ -1855,6 +1855,13 @@ async function customHttpTests(): Promise<void> {
       assert.equal(record.authorization, undefined);
       assert.deepEqual(record.body, { title: "current", source: "seed", saved: "remembered" });
       assert.equal(result.includes(secret), false);
+      // Inserted text is JSON-escaped: quotes and newlines stay inside the string and cannot add fields.
+      await execute({ ...input(definition), value: 'x","role":"admin', input: 'line one\nline "two"' });
+      assert.deepEqual(captured[captured.length - 1].body, { title: 'x","role":"admin', source: 'line one\nline "two"', saved: "remembered" });
+      // A placeholder outside quotes cannot smuggle JSON either; the error says what to fix.
+      const bare: CustomBlockDefinition = { ...definition, action: { ...definition.action, bodyTemplate: '{"count": {{value}} }' } as CustomBlockDefinition["action"] };
+      assert.equal(await execute({ ...input(bare), value: "5" }), "slide-created");
+      await assert.rejects(execute({ ...input(bare), value: '5,"role":"admin"' }), /body template did not produce valid JSON/);
     });
 
     await runTest("custom HTTP defaults to a text field and uses only its configured credential header", async () => {

@@ -690,7 +690,7 @@ function decodeBody(body: Buffer, contentType: string): string {
   catch { return new TextDecoder("utf-8").decode(body); }
 }
 
-type CustomOptions = { resolve?: Resolver; allowLoopback: boolean; braveEndpoint?: string };
+type CustomOptions = { resolve?: Resolver; allowLoopback: boolean; braveEndpoint?: string; loopbackFromData?: boolean };
 
 async function runHttpAction(request: CustomHttpRequest, options: CustomOptions, signal: AbortSignal): Promise<string> {
   const { definition, input, value, variables } = request;
@@ -699,9 +699,11 @@ async function runHttpAction(request: CustomHttpRequest, options: CustomOptions,
   const url = parseCustomEndpoint(action.url);
   let payload: string | undefined;
   if (action.bodyTemplate !== undefined) {
-    const rendered = renderTemplate(action.bodyTemplate, input, value, variables);
+    // Inserted text is JSON-escaped, so quotes and newlines in model output stay inside their string and can never
+    // add or change fields ({"query":"{{value}}"} with x","role":"admin stays one string).
+    const rendered = renderTemplate(action.bodyTemplate, input, value, variables, (text) => JSON.stringify(text).slice(1, -1));
     try { payload = JSON.stringify(JSON.parse(rendered)); }
-    catch { throw new PipelineError("custom"); }
+    catch { throw new PipelineError("customBody"); }
     if (Buffer.byteLength(payload) > LIMITS.providerBytes) throw new PipelineError("custom");
   }
   const headers: Record<string, string> = { Accept: "application/json", "Content-Type": "application/json" };
@@ -727,9 +729,15 @@ async function runFetchAction(request: CustomHttpRequest, options: CustomOptions
   const { definition, input, value, variables } = request;
   if (definition.action.kind !== "fetch") throw new PipelineError("custom");
   const maxChars = definition.action.maxChars ?? FETCH_DEFAULT_MAX_CHARS;
-  const raw = pickUrl(renderTemplate(definition.action.urlTemplate ?? "{{value}}", input, value, variables));
+  const template = definition.action.urlTemplate ?? "{{value}}";
+  const raw = pickUrl(renderTemplate(template, input, value, variables));
   if (!raw) throw new PipelineError("fetchUrl");
   let url = parseFetchUrl(raw);
+  // PIPELINE_ALLOW_LOOPBACK exists for services the operator configured (a local SearXNG or model server). A URL
+  // that comes from data (a model's fetch_page call, or a template filled from upstream output, which a fetched page
+  // can steer) could otherwise probe every service on this machine, so only a literal URL in the block may be local.
+  const allowLoopback = options.allowLoopback && (options.loopbackFromData || (!request.untrustedUrl && !/\{\{/.test(template)));
+  if (isLoopbackUrl(url) && !allowLoopback) throw new PipelineError("loopback");
   // A public page may never bounce the server onto loopback, even when loopback is enabled.
   const loopbackOrigin = isLoopbackUrl(url);
   for (let hop = 0; ; hop++) {
@@ -740,7 +748,7 @@ async function runFetchAction(request: CustomHttpRequest, options: CustomOptions
         method: "GET",
         headers: { Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8", "User-Agent": "whittle-fetch/1" },
         maxBytes: LIMITS.providerBytes, truncate: true,
-        resolve: options.resolve, allowLoopback: options.allowLoopback, signal,
+        resolve: options.resolve, allowLoopback, signal,
       });
     } catch (error) {
       // A redirect whose host resolves to a blocked address reports as a blocked redirect.
@@ -820,6 +828,8 @@ export function createCustomHttp(options: {
   allowLoopback?: boolean;
   /** Test hook: replaces the Brave Search API URL (still guarded like any other endpoint). */
   braveEndpoint?: string;
+  /** Test hook only: lets data-derived Fetch page URLs reach loopback fixture servers. Never set in the app. */
+  loopbackFromData?: boolean;
 } = {}): CustomHttp {
   const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, options.timeoutMs ?? LIMITS.providerTimeoutMs));
   return async (request: CustomHttpRequest) => {
@@ -830,6 +840,7 @@ export function createCustomHttp(options: {
       resolve: options.resolve,
       allowLoopback: options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true"),
       braveEndpoint: options.braveEndpoint,
+      ...(options.loopbackFromData ? { loopbackFromData: true } : {}),
     };
     const kind = definition.action.kind;
     const run = kind === "http" ? runHttpAction : kind === "fetch" ? runFetchAction : kind === "search" ? runSearchAction : undefined;

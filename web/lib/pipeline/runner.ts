@@ -22,7 +22,8 @@ export function defaultGraph(): PipelineGraph {
   };
 }
 
-export function renderTemplate(template: string, input: string, value: string, variables: ReadonlyMap<string, string>): string {
+/** Fills {{input}}, {{value}} and {{variable}} placeholders. `escape` is applied to each inserted value (JSON bodies). */
+export function renderTemplate(template: string, input: string, value: string, variables: ReadonlyMap<string, string>, escape?: (text: string) => string): string {
   if (template.includes("{{{") || template.includes("}}}")) throw new PipelineError("template");
   const pattern = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
   const chunks: string[] = [];
@@ -32,8 +33,9 @@ export function renderTemplate(template: string, input: string, value: string, v
     const literal = template.slice(end, match.index);
     if (literal.includes("{{") || literal.includes("}}")) throw new PipelineError("template");
     const name = match[1];
-    const replacement = name === "input" ? input : name === "value" ? value : variables.get(name);
-    if (replacement === undefined) throw new PipelineError("template");
+    const raw = name === "input" ? input : name === "value" ? value : variables.get(name);
+    if (raw === undefined) throw new PipelineError("template");
+    const replacement = escape ? escape(raw) : raw;
     size += literal.length + replacement.length;
     if (size > LIMITS.textChars) throw new PipelineError("state");
     chunks.push(literal, replacement);
@@ -347,13 +349,14 @@ export async function* runPipeline(options: {
       const joinCount = joinSources.get(nodeId)?.size ?? 0;
       if (joinCount > 1 && !branch.forceJoin && !branch.viaBackEdge) {
         const buffer = joins.get(nodeId) ?? [];
-        buffer.push({
-          branchId: branch.branchId, source: branch.fromNodeId,
-          label: branch.fromLabel, value, variables,
-        });
+        const arrival = { branchId: branch.branchId, source: branch.fromNodeId, label: branch.fromLabel, value, variables };
+        // One entry per source: when a retry loop re-runs a source before the join fires, its newer output replaces
+        // the rejected attempt instead of being merged beside it.
+        const previous = buffer.findIndex((item) => item.source === arrival.source);
+        if (previous >= 0) buffer[previous] = arrival; else buffer.push(arrival);
         joins.set(nodeId, buffer);
         // Never emit a partial result just because nested branches have different parents.
-        const ready = new Set(buffer.map((item) => item.source)).size >= joinCount;
+        const ready = buffer.length >= joinCount;
         if (!ready) continue;
         value = joinedSections(buffer);
         variables = mergedVariablesOf(buffer);

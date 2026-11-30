@@ -127,7 +127,7 @@ export async function executeWebTool(call: ToolCall, config: WebResearchConfig, 
     return `Error: unknown tool "${call.name.slice(0, 64)}".`;
   }
   try {
-    return await customHttp({ definition, input: "", value, variables: new Map(), signal });
+    return await customHttp({ definition, input: "", value, variables: new Map(), signal, ...(call.name === "fetch_page" ? { untrustedUrl: true } : {}) });
   } catch (error) {
     const safe = safeError(error);
     if (safe.code === "cancelled" || signal.aborted) throw new PipelineError("cancelled");

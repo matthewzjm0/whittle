@@ -215,8 +215,13 @@ export function registerWebBlockTests(test: Test): void {
         lookups.push(hostname);
         return [{ address: hostname === "localhost" ? "127.0.0.1" : "10.0.0.5", family: 4 }];
       };
-      const execute = createCustomHttp({ allowLoopback: true, resolve });
+      const execute = createCustomHttp({ allowLoopback: true, resolve, loopbackFromData: true });
       const fetchBlock = block("fetch", { kind: "fetch" });
+      // Without the test hook, a URL that comes from data (here the block's input) may not reach this machine,
+      // even with loopback enabled; a literal URL in the block may.
+      await rejectsWith(call(createCustomHttp({ allowLoopback: true, resolve }), fetchBlock, server.url("/page", "localhost")), /Loopback endpoints are disabled/);
+      assert.match(await call(createCustomHttp({ allowLoopback: true, resolve }), block("literal", { kind: "fetch", urlTemplate: server.url("/page", "localhost") })), /^# Otters & Rivers/);
+      lookups.length = 0;
 
       const page = await call(execute, fetchBlock, `Top result:\n${server.url("/r1", "localhost")}\nmore text`);
       assert.ok(page.startsWith(`# Otters & Rivers\nURL: ${server.url("/page", "localhost")}\n\n# River otters`), page);

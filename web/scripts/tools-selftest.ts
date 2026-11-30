@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ToolCall } from "../lib/pipeline/types";
@@ -77,6 +77,10 @@ export function registerToolsTests(test: (name: string, run: () => void | Promis
       assert.match(await tools.execute(call("read_file", { path: ".env" }), signal()), /protected/);
       assert.match(await tools.execute(call("write_file", { path: ".env.local", content: "x" }), signal()), /protected/);
       assert.match(await tools.execute(call("read_file", { path: ".git/config" }), signal()), /protected/);
+      // Case-insensitive file systems (Windows, macOS) and Windows' trailing dots and spaces name the same files.
+      for (const variant of [".GIT/config", ".Git/hooks/pre-commit", ".git./config", ".ENV", ".env ", ".Env.Local"]) {
+        assert.match(await tools.execute(call("write_file", { path: variant, content: "x" }), signal()), /protected/, variant);
+      }
       assert.equal(await tools.execute(call("read_file", { path: ".env.example" }), signal()), "KEY=");
       assert.equal(await tools.execute(call("list_files", {}), signal()), ".env.example");
 
@@ -86,6 +90,18 @@ export function registerToolsTests(test: (name: string, run: () => void | Promis
         assert.match(await tools.execute(call("read_file", { path: "link/secret.txt" }), signal()), /outside the workspace/);
         assert.match(await tools.execute(call("read_file", { path: "file-link" }), signal()), /outside the workspace/);
         assert.match(await tools.execute(call("write_file", { path: "link/new.txt", content: "x" }), signal()), /outside the workspace/);
+        // A broken link would create its target wherever it points: refused for the file and for folders on the way.
+        symlinkSync(path.join(outside, "created.txt"), path.join(root, "notes.md"));
+        assert.match(await tools.execute(call("write_file", { path: "notes.md", content: "hello" }), signal()), /broken link/);
+        symlinkSync(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"), "dir");
+        assert.match(await tools.execute(call("write_file", { path: "dangling-dir/x.txt", content: "hello" }), signal()), /broken link/);
+        assert.equal(existsSync(path.join(outside, "created.txt")), false);
+        assert.equal(existsSync(path.join(outside, "missing-dir")), false);
+        // A link inside the workspace may not lead to a protected file either.
+        symlinkSync(path.join(root, ".env"), path.join(root, "settings.txt"));
+        assert.match(await tools.execute(call("read_file", { path: "settings.txt" }), signal()), /protected/);
+        symlinkSync(path.join(root, ".git"), path.join(root, "repo-meta"), "dir");
+        assert.match(await tools.execute(call("write_file", { path: "repo-meta/hooks/pre-commit", content: "x" }), signal()), /protected/);
       } catch (symlinkError) {
         if (!/EPERM|EACCES/.test(String((symlinkError as { code?: string }).code))) throw symlinkError;
       }

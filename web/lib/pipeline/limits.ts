@@ -54,6 +54,7 @@ const errors = {
   fanout: [400, "Pipeline branching exceeded the per-run execution or model-call limit."],
   models: [400, "Model configuration is invalid."],
   custom: [400, "Custom block configuration is invalid."],
+  customBody: [400, "The HTTP block's body template did not produce valid JSON. Put placeholders inside quotes, for example {\"query\":\"{{value}}\"}."],
   context: [400, "Estimated input plus reserved output exceeds the model context window."],
   template: [400, "Template contains an unknown variable or malformed placeholder."],
   state: [400, "Pipeline text or variable state exceeds the size limit."],
