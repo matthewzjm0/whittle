@@ -24,6 +24,7 @@ function secondCopy<T>(request: string): T {
   const id = require.resolve(request);
   const cached = require.cache[id];
   delete require.cache[id];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- the test needs a fresh CommonJS copy
   try { return require(id) as T; } finally { if (cached) require.cache[id] = cached; else delete require.cache[id]; }
 }
 
