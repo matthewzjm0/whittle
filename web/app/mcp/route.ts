@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { authorize, configuredToken } from "../../lib/server/auth";
 import { agentHub } from "../../lib/server/hub";
+import { ensureScheduler } from "../../lib/server/schedules";
 import { registerWhittleTools } from "../../cli/mcp/tools";
 import packageJson from "../../package.json";
 
@@ -19,6 +20,7 @@ async function handle(request: Request): Promise<Response> {
     const status = decision.action === "unauthorized" ? 401 : 503;
     return Response.json({ error: "message" in decision ? decision.message : "Not allowed." }, { status, headers: { "Cache-Control": "no-store" } });
   }
+  ensureScheduler();
   let hub;
   try { hub = await agentHub(); }
   catch { return Response.json({ error: "The pipelines folder on the server is not available." }, { status: 503, headers: { "Cache-Control": "no-store" } }); }
