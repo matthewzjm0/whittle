@@ -1,0 +1,33 @@
+# Changelog
+
+## Unreleased
+
+### Added
+- **Background runs.** Pipeline chats run on the server and keep going after the tab closes or reloads; the reply is delivered when the page comes back. Stop cancels the run on the server. On by default; can be turned off in Settings.
+- **Run limits.** Per-run cost (USD), model-call and wall-clock time caps, enforced by the server for background and streamed runs. With a cost cap set, a model that reports no cost and has no per-token prices stops the run instead of continuing with unknown spend.
+- **Runs tab.** Server-side run history with status, duration, model calls, cost, error and output; stop, delete and open-conversation actions. Runs stopped by a cap show "Limit reached". Runs cut off by a server restart show as Interrupted.
+- **Completion notifications.** Optional HTTPS webhook with a JSON summary, and an optional browser notification.
+- **Pipeline files.** Export and import single pipelines as `.whittle.json` (never with API keys; export is blocked if a field looks like a credential).
+- **Headless CLI** (`whittle run`, `whittle validate`) and a **stdio MCP server** (`list_pipelines`, `validate_pipeline`, `run_pipeline`, `get_run`, `stop_run`) for `.whittle.json` files. See `web/docs/cli-and-mcp.md`.
+- Typing in the chat box with no conversation selected starts one.
+- Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
+
+### Changed
+- Licensed under Apache-2.0 from this release on. v0.1.0 and v0.2.0 remain MIT.
+- Pipeline toolbar: Undo, Reset, Delete pipeline, Save. New and Duplicate live in the sidebar only.
+- Settings page layout, readable sidebar action sizes, updated screenshots, smaller app icons.
+- The web package is named `whittle`.
+
+### Removed
+- The Challenges goals in Settings (replaced by enforced run limits).
+- Leftover create-next-app assets, an old UI mockup and an empty root lockfile.
+
+### Fixed
+- Math rendering continues after a stray backtick.
+- HTML code blocks labelled `htm`, `xhtml` or `html5` are detected as pages.
+
+## 0.2.0
+- Chat math (KaTeX), larger context limits with history fitting, assembler context fix, draggable wire routing, simplified Settings, local-asset warning for generated HTML.
+
+## 0.1.0
+- Initial public release.
