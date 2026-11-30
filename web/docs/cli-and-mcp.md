@@ -97,7 +97,10 @@ When `whittle run` is started by another program (cron, CI, a process spawner) w
 | `PIPELINE_ALLOW_LOOPBACK=true` | Allow model, HTTP block, Fetch page and SearXNG endpoints on this machine (`localhost`, `127.0.0.1`, `::1`), the same switch as the web server. Off by default. LAN addresses stay blocked. |
 | `PIPELINE_WORKSPACE` | Default agent workspace folder. |
 | `PIPELINE_ALLOW_COMMANDS=true` | Also give agents `run_command` (only together with agent tools). This is **not a sandbox**: commands run with your user's permissions. |
-| `WHITTLE_ALLOW_AGENT_TOOLS=true` | Enable agent file tools without the flag (CLI) and for the MCP server. |
+| `WHITTLE_ALLOW_AGENT_TOOLS=true` | Enable agent file tools without the flag (CLI) and for the MCP server. Needed by Agent blocks and by Model blocks with `"tools": { "files": true }`. |
+| `WHITTLE_SEARCH_PROVIDER` | `searxng` or `brave`: turns on the built-in `web_search` / `fetch_page` tools for Model blocks (CLI, MCP server, and the web server when the browser sends no setting). Unset means web tools are off. |
+| `WHITTLE_SEARXNG_URL` | SearXNG address for `searxng`, for example `http://127.0.0.1:8888` (loopback needs `PIPELINE_ALLOW_LOOPBACK=true`). The instance must allow `format=json`. |
+| `WHITTLE_BRAVE_KEY` | Brave Search API key for `brave`. Read only from the environment; never written to pipelines, run history or output. |
 
 ## MCP server
 
@@ -131,6 +134,9 @@ The server speaks MCP over stdio and is meant to be launched by a local MCP clie
 | `WHITTLE_MCP_MAX_COST` | none (set a USD amount to cap cost by default; models without cost data are then stopped) |
 | `WHITTLE_MCP_WAIT_TIMEOUT` | `120s` (longest a `wait: true` call blocks; at most `30m`) |
 | `WHITTLE_ALLOW_AGENT_TOOLS` | off |
+| `WHITTLE_SEARCH_PROVIDER` (+ `WHITTLE_SEARXNG_URL` / `WHITTLE_BRAVE_KEY`) | off (no web tools) |
+
+`validate_pipeline` and `list_pipelines` report `agent_blocks` (blocks that use file tools: Agent blocks and Model blocks with `tools.files`) and `web_tool_blocks` (Model blocks that get web tools with the configured provider). `whittle validate` warns when `WHITTLE_SEARCH_PROVIDER` is set but incomplete.
 
 The server holds runs in memory only. They disappear when it exits, and running runs are stopped when the client disconnects.
 

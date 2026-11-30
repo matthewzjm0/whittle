@@ -67,7 +67,7 @@ export function estimateRunCost(
       continue;
     }
     if (node.type === "agent") {
-      // One seeded agent call per block; tool loop rounds are unknown pre-run and always add more.
+      // One seeded call per Agent block (a Model block with file tools); loop rounds are unknown pre-run and add more.
       add(node.modelId ? byId.get(node.modelId) : undefined, node.prompt ?? "", outputReserve);
       continue;
     }

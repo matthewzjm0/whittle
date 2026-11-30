@@ -32,7 +32,7 @@ export class PipelineFileError extends Error {}
 const NODE_KEYS: ReadonlyArray<keyof PipelineNode> = [
   "id", "type", "x", "y", "label", "modelId", "modelMode", "effort", "workerModelIds", "leaderAuto", "leaderPool",
   "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator",
-  "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps",
+  "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps", "tools",
 ];
 
 function nodeModelIds(node: PipelineNode): string[] {

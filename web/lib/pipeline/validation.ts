@@ -294,8 +294,28 @@ export type GraphValidationCode =
   | "edge-port" | "duplicate-edge" | "start-count" | "unfinished-path" | "check-incomplete"
   | "model-missing" | "agent-missing" | "leader-missing" | "leader-pool" | "worker-missing" | "worker-pool"
   | "validator-missing" | "worker-limit" | "custom-missing" | "custom-model-missing"
-  | "condition-incomplete" | "variable-incomplete" | "orchestrator-wiring" | "worker-wiring";
+  | "condition-incomplete" | "variable-incomplete" | "orchestrator-wiring" | "worker-wiring" | "model-tools";
 export type GraphValidationIssue = { code: GraphValidationCode; message: string };
+
+/** `tools` on a Model or Agent block: an object with only optional boolean `web` and `files`. */
+function nodeToolsField(value: unknown): boolean {
+  return record(value) && keys(value, ["web", "files"])
+    && (value.web === undefined || typeof value.web === "boolean") && (value.files === undefined || typeof value.files === "boolean");
+}
+
+/** Validates the per-run web research setting. The Brave key follows the custom-block key rules. */
+export function validateWebResearch(value: unknown): void {
+  if (value === undefined) return;
+  if (!record(value) || !keys(value, ["provider", "baseUrl", "apiKey"])
+    || !(value.provider === "searxng" || value.provider === "brave")
+    || (value.provider === "searxng" ? !text(value.baseUrl, 2048, 1) || value.apiKey !== undefined : value.baseUrl !== undefined)
+    || !(value.apiKey === undefined || (text(value.apiKey, 4096, 1) && /^[\x21-\x7e]*$/.test(value.apiKey)))) {
+    throw new PipelineError("webResearch");
+  }
+  if (value.provider === "searxng") {
+    try { parseEndpoint(value.baseUrl as string); } catch { throw new PipelineError("webResearch"); }
+  }
+}
 
 /** Structural checks apply to every node; unfinished disconnected drafts are allowed. */
 export function validateGraphIssues(graph: unknown, models?: StudioModel[], customBlocks?: CustomBlockDefinition[]): GraphValidationIssue[] {
@@ -312,7 +332,7 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
   const ids = new Set<string>();
   let templateSize = 0;
   for (const node of graph.nodes) {
-    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "modelMode", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator", "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps"])
+    if (!record(node) || !keys(node, ["id", "type", "x", "y", "label", "modelId", "modelMode", "effort", "workerModelIds", "leaderAuto", "leaderPool", "workerAuto", "workerPool", "validatorModelId", "maxWorkers", "customBlockId", "prompt", "condition", "checkOperator", "checkRetries", "value", "variable", "outputVariables", "readVariables", "maxSteps", "tools"])
       || !text(node.id, 128, 1) || ids.has(node.id)
       || !["start", "model", "agent", "delegated", "custom", "condition", "check", "variable", "output"].includes(node.type as string)
       || typeof node.x !== "number" || !Number.isFinite(node.x) || Math.abs(node.x) > 100_000
@@ -331,7 +351,8 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
        || (node.type !== "delegated" && (node.workerModelIds !== undefined || node.leaderAuto !== undefined || node.leaderPool !== undefined
          || node.validatorModelId !== undefined
          || node.workerAuto !== undefined || node.workerPool !== undefined || node.maxWorkers !== undefined))
-      || (node.maxSteps !== undefined && (node.type !== "agent" || !integer(node.maxSteps, 1, LIMITS.agentMaxSteps)))
+      || (node.maxSteps !== undefined && ((node.type !== "agent" && node.type !== "model") || !integer(node.maxSteps, 1, LIMITS.agentMaxSteps)))
+      || !(node.tools === undefined || (node.type === "agent" || node.type === "model") && nodeToolsField(node.tools))
       || !(node.checkRetries === undefined || node.type === "check" && integer(node.checkRetries, 1, LIMITS.checkRetries))
       || !optionalText(node.value, LIMITS.templateChars) || !optionalText(node.variable, 64)
       || !(node.condition === undefined || ["contains", "not-contains", "equals"].includes(node.condition as string))
@@ -417,7 +438,11 @@ export function validateGraphIssues(graph: unknown, models?: StudioModel[], cust
       if (incoming.length !== 1 || nodes.get(incoming[0].from)?.modelMode !== "orchestrator") errors.push({ code: "worker-wiring", message: "A Worker must receive input from exactly one Orchestrator." });
     }
     if (node.type === "agent" && (!node.modelId || (modelIds && !modelIds.has(node.modelId)))) {
-      errors.push({ code: "agent-missing", message: "Every reachable Agent block must reference a configured model." });
+      errors.push({ code: "agent-missing", message: "Every reachable Agent block (a Model block with file tools) must reference a configured model." });
+    }
+    if (node.type === "model" && (node.tools !== undefined || node.maxSteps !== undefined)
+      && node.modelMode !== undefined && node.modelMode !== "single") {
+      errors.push({ code: "model-tools", message: "Tools and Max model calls are only available on single Model blocks, not Orchestrator, Worker or Assembler blocks." });
     }
     if (node.type === "delegated") {
       if (node.leaderAuto === undefined) {
@@ -483,11 +508,12 @@ export function validateRequest(value: unknown): PipelineRequest {
     assertContext(value.model as StudioModel, value.messages as Message[], value.maxOutputTokens);
   } else if (value.mode === "pipeline") {
     if (!integer(value.maxOutputTokens, 1, LIMITS.outputTokens)
-      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs", "budget"])
+      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs", "budget", "webResearch"])
       || !text(value.input, LIMITS.inputChars)
       || !(value.maxCheckRetries === undefined || integer(value.maxCheckRetries, 1, LIMITS.checkRetries))
       || !(value.timeoutMs === undefined || integer(value.timeoutMs, 10_000, LIMITS.providerTimeoutMaxMs))) throw new PipelineError("request");
     validateRunBudget(value.budget);
+    validateWebResearch(value.webResearch);
     validateModels(value.models);
     const customBlocks = value.customBlocks === undefined ? [] : value.customBlocks;
     validateCustomBlocks(customBlocks);

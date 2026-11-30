@@ -11,6 +11,8 @@ import { LIMITS, PipelineError, safeError } from "../lib/pipeline/limits";
 import { reachableModelCalls, reachableNodes } from "../lib/pipeline/reach";
 import { runPipeline } from "../lib/pipeline/runner";
 import { createWorkspaceTools } from "../lib/pipeline/tools";
+import { nodeTools, webResearchFromEnv } from "../lib/pipeline/research";
+import type { WebResearchConfig } from "../lib/pipeline/research";
 import type { AgentTools, Complete, CustomHttp, PipelineEvent, StudioModel, TokenUsage } from "../lib/pipeline/types";
 import { validateGraph } from "../lib/pipeline/validation";
 import { applyKeys, type Env, type KeyReport } from "./keys";
@@ -66,7 +68,12 @@ export type ValidationReport = {
   errors: string[];
   warnings: string[];
   blocks: number;
+  /** Reachable blocks that use file tools: Agent blocks and Model blocks with `tools.files`. */
   agentBlocks: number;
+  /** Reachable blocks that get the built-in web tools with the environment's search provider. */
+  webToolBlocks: number;
+  /** True when WHITTLE_SEARCH_PROVIDER (and its address or key) configures web research. */
+  webResearch: boolean;
   /** Reachable custom blocks that make network requests (HTTP API, Fetch page, Web search). */
   httpBlocks: number;
   models: Array<{ id: string; name: string; model: string; host: string; keyAvailable: boolean; keyVariable?: string }>;
@@ -84,7 +91,9 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
   const errors = validateGraph(pipeline.graph, pipeline.models, pipeline.customBlocks);
   const reachable = errors.length ? [] : reachableNodes(pipeline.graph);
   if (reachable.some((node) => node.type === "delegated")) errors.push(new PipelineError("legacyTeam").message);
-  const agentBlocks = reachable.filter((node) => node.type === "agent").length;
+  const webConfig = webResearchFromEnv(env);
+  const agentBlocks = reachable.filter((node) => nodeTools(node, false).files).length;
+  const webToolBlocks = reachable.filter((node) => nodeTools(node, !!webConfig).web).length;
   // Every custom block that makes network requests: HTTP API, Fetch page and Web search.
   const networkKinds = new Set(["http", "fetch", "search"]);
   const httpBlocks = reachable.filter((node) => node.type === "custom"
@@ -100,7 +109,10 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
   }
   for (const block of report.blocks) if (block.invalid) warnings.push(`${block.invalid} is set but is not a valid key.`);
   if (agentBlocks && !options.agentToolsEnabled) {
-    warnings.push("This pipeline has Agent blocks; they need agent file tools (--allow-agent-tools, or WHITTLE_ALLOW_AGENT_TOOLS=true for the MCP server).");
+    warnings.push("This pipeline has Agent blocks or Model blocks with file tools; they need agent file tools (--allow-agent-tools, or WHITTLE_ALLOW_AGENT_TOOLS=true for the MCP server).");
+  }
+  if (env.WHITTLE_SEARCH_PROVIDER?.trim() && !webConfig) {
+    warnings.push("WHITTLE_SEARCH_PROVIDER is set but incomplete: use searxng with WHITTLE_SEARXNG_URL, or brave with WHITTLE_BRAVE_KEY. Web tools are off.");
   }
   return {
     name: pipeline.name.trim() || "Untitled pipeline",
@@ -109,6 +121,8 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
     warnings,
     blocks: pipeline.graph.nodes.length,
     agentBlocks,
+    webToolBlocks,
+    webResearch: !!webConfig,
     httpBlocks,
     models: pipeline.models.map((model) => {
       const entry = report.models.find((item) => item.id === model.id)!;
@@ -152,6 +166,8 @@ export type StartRunOptions = {
   complete: Complete;
   customHttp?: CustomHttp;
   agentTools?: AgentTools;
+  /** Search provider for web tools; defaults to WHITTLE_SEARCH_PROVIDER and friends in `env`. */
+  webResearch?: WebResearchConfig;
   /** Aborting this stops the run; the result is "stopped" with a cancellation message. */
   signal?: AbortSignal;
   /** Every runner event, with a budget stop reason substituted into the final error event. */
@@ -184,11 +200,12 @@ export function startRun(options: StartRunOptions): StartedRun {
   const report = validatePipeline(pipeline, options.env, { agentToolsEnabled: !!options.agentTools });
   if (!report.ok) return fail(report.errors.join(" "));
   if (report.agentBlocks && !options.agentTools) {
-    return fail("This pipeline has Agent blocks, which need agent file tools. Enable them explicitly (--allow-agent-tools, or WHITTLE_ALLOW_AGENT_TOOLS=true for the MCP server).");
+    return fail("This pipeline has Agent blocks (or Model blocks with file tools), which need agent file tools. Enable them explicitly (--allow-agent-tools, or WHITTLE_ALLOW_AGENT_TOOLS=true for the MCP server).");
   }
   const maxOutputTokens = options.maxOutputTokens ?? defaultOutputTokens(pipeline);
   const { models, customBlocks } = applyKeys(pipeline.models, pipeline.customBlocks, options.env);
   const run = withRunBudget(options.complete, budget, options.signal, now);
+  const webResearch = options.webResearch ?? webResearchFromEnv(options.env);
 
   const result = (async (): Promise<RunResult> => {
     let output: string | undefined;
@@ -201,6 +218,7 @@ export function startRun(options: StartRunOptions): StartedRun {
         complete: run.complete,
         ...(options.customHttp ? { customHttp: options.customHttp } : {}),
         ...(options.agentTools ? { agentTools: options.agentTools } : {}),
+        ...(webResearch ? { webResearch } : {}),
         signal: run.signal,
       })) {
         let emitted = event;

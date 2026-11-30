@@ -8,6 +8,7 @@ import { formatPipelineChatInput } from "./studio-state";
 import type { Conversation, SavedPipeline, StudioState } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { runBudgetFromSettings } from "./background-run";
+import { webResearchRequest } from "./web-research-settings";
 
 /** Model calls a conversation's pipeline makes, with the response-mode instruction each prompt gets. */
 export function chatPipelineModels(state: StudioState, pipeline: SavedPipeline | undefined) {
@@ -60,7 +61,17 @@ export function backgroundRunBody(state: StudioState, payload: PipelineRunPayloa
     maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs, budget: runBudgetFromSettings(settings),
     pipelineName: meta.pipeline.name.slice(0, 128), pipelineId: meta.pipeline.id.slice(0, 128), conversationId: meta.conversationId.slice(0, 128),
     runId: meta.runId, ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
+    ...webResearchField(state),
   };
+}
+
+/**
+ * The run's `webResearch` field (workspace setting plus the memory-only Brave key), or nothing
+ * when no provider is chosen. Also spread it into streamed (non-background) pipeline requests.
+ */
+export function webResearchField(state: Pick<StudioState, "webResearch">): { webResearch?: ReturnType<typeof webResearchRequest> } {
+  const webResearch = webResearchRequest(state.webResearch);
+  return webResearch ? { webResearch } : {};
 }
 
 /**

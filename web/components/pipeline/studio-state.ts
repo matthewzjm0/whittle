@@ -2,6 +2,8 @@ import { defaultGraph, DEFAULT_CHECK_RETRIES, LIMITS, validateCustomBlocks } fro
 import { validateGraphIssues, validateModels } from "../../lib/pipeline/validation";
 import type { GraphValidationCode } from "../../lib/pipeline/validation";
 import { clipArtifacts, ARTIFACT_LIMITS } from "./artifact-state";
+import { restoreWebResearch, serializeWebResearch } from "./web-research-settings";
+import type { WebResearchSetting } from "./web-research-settings";
 import type { CustomBlockDefinition, Message, PipelineGraph, StudioModel, TokenUsage } from "../../lib/pipeline";
 
 export type ChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: TokenUsage };
@@ -109,6 +111,11 @@ export type StudioState = {
   openPipelineIds: string[];
   /** Save pipeline edits automatically shortly after they are made. */
   autosavePipelines: boolean;
+  /**
+   * Search provider for the built-in web tools, sent with every pipeline run. Absent or
+   * provider "none" means no provider. Its Brave key is memory-only and never saved.
+   */
+  webResearch?: WebResearchSetting;
 };
 export const STORAGE_KEY = "pipeline-studio.v1";
 
@@ -163,6 +170,7 @@ export function serializeState(state: StudioState, includeModelKeys = true): str
       ...(includeModelKeys && apiKey ? { apiKey } : {}),
     })),
     customBlocks: state.customBlocks.map(withoutApiKey),
+    ...(state.webResearch ? { webResearch: serializeWebResearch(state.webResearch) } : {}),
     artifacts: clipArtifacts(state.artifacts),
   });
 }
@@ -171,7 +179,7 @@ export function serializeState(state: StudioState, includeModelKeys = true): str
 const DRAFT_ERRORS = new Set<GraphValidationCode>([
   "start-count", "unfinished-path", "model-missing", "agent-missing", "leader-missing", "leader-pool",
   "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete", "check-incomplete",
-  "custom-config", "orchestrator-wiring", "worker-wiring",
+  "custom-config", "orchestrator-wiring", "worker-wiring", "model-tools",
 ]);
 
 /** Shape and reference check for a stored pipeline graph. Drafts may be incomplete but never malformed. */
@@ -190,6 +198,7 @@ export function isValidSavedGraph(graph: PipelineGraph, models: StudioModel[], c
     && (n.workerAuto === undefined || ["cheap", "value", "performance"].includes(n.workerAuto))
     && (n.maxWorkers === undefined || typeof n.maxWorkers === "number")
     && (n.maxSteps === undefined || typeof n.maxSteps === "number")
+    && (n.tools === undefined || (typeof n.tools === "object" && n.tools !== null && !Array.isArray(n.tools)))
     && (n.condition === undefined || ["contains", "not-contains", "equals"].includes(n.condition)))
   || !graph.edges.every((e) => e && typeof e.id === "string" && typeof e.from === "string" && typeof e.to === "string" && ["out", "pass", "fail"].includes(e.port))) return false;
   return !((!graph.nodes.length && graph.edges.length) || (graph.nodes.length && validateGraphIssues(graph, models, customBlocks).some((issue) => !DRAFT_ERRORS.has(issue.code))));
@@ -292,5 +301,12 @@ export function restoreState(raw: string): StudioState {
     runSettings: restoreRunSettings((parsed as { runSettings?: unknown }).runSettings),
     openPipelineIds: restoreOpenPipelines((parsed as { openPipelineIds?: unknown }).openPipelineIds, pipelineIds, activePipelineId),
     autosavePipelines: (parsed as { autosavePipelines?: unknown }).autosavePipelines !== false,
+    ...restoredWebResearch((parsed as { webResearch?: unknown }).webResearch),
   };
+}
+
+/** Saved web research setting; omitted (no provider) by default. The Brave key is never restored. */
+function restoredWebResearch(value: unknown): { webResearch?: WebResearchSetting } {
+  const setting = restoreWebResearch(value);
+  return setting.provider === "none" ? {} : { webResearch: setting };
 }

@@ -42,6 +42,26 @@ grep WHITTLE_ACCESS_TOKEN /etc/whittle/whittle.env
 
 Open `http://<container-ip>:3000` on your laptop and sign in with the token. You stay signed in on that browser for 30 days.
 
+### Optional: local web search (SearXNG)
+
+Model blocks can search the web and read pages on their own (the `web_search` and `fetch_page` tools) once a search service is configured. To run a private SearXNG on the same container, add `--with-searxng`:
+
+```bash
+bash /root/whittle-installer/deploy/proxmox/install.sh --with-searxng
+```
+
+This follows SearXNG's official step-by-step install: it installs Python build packages, creates a `searxng` system user, clones SearXNG into `/usr/local/searxng/searxng-src` with a Python virtualenv, writes `/etc/searxng/settings.yml` (random secret, JSON format enabled, bound to `127.0.0.1:8888` only, rate limiter and image proxy off) and starts a `searxng` systemd service. It then sets these in `/etc/whittle/whittle.env`:
+
+```
+WHITTLE_SEARCH_PROVIDER=searxng
+WHITTLE_SEARXNG_URL=http://127.0.0.1:8888
+PIPELINE_ALLOW_LOOPBACK=true
+```
+
+**About `PIPELINE_ALLOW_LOOPBACK`:** Whittle blocks requests to its own machine by default, and SearXNG on `127.0.0.1` is such a request. Turning it on also lets model, HTTP API and Fetch page blocks (in any pipeline, including one an agent publishes) reach other services listening on this container's loopback. In a container that runs only Whittle and SearXNG that is a small risk; do not turn it on if other private services listen locally. LAN addresses stay blocked either way. If you prefer to keep loopback off, run SearXNG in its own small LXC with the official instructions (<https://docs.searxng.org/admin/installation.html>) behind HTTPS on a hostname, and set `WHITTLE_SEARXNG_URL` to that `https://` address instead.
+
+SearXNG uses its built-in web server here, which is fine for one household on loopback. Re-running the script keeps your `settings.yml`. `DRY_RUN=1 bash install.sh --with-searxng` shows every step without changing anything. Logs: `journalctl -u searxng -f`. To use Brave Search instead, set `WHITTLE_SEARCH_PROVIDER=brave` and `WHITTLE_BRAVE_KEY=...` in `whittle.env`. In the web app, the Settings choice (when set) takes precedence over the server default for that browser's runs.
+
 ## 3. Add keys for agent runs
 
 The web app sends your model keys from the browser, as on a laptop. Runs started **by agents** through MCP use keys from the server instead. Edit `/etc/whittle/whittle.env`, uncomment the ones you need (for example `OPENROUTER_API_KEY=...`), then:
