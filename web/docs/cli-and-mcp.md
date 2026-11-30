@@ -124,11 +124,11 @@ The server speaks MCP over stdio and is meant to be launched by a local MCP clie
 
 `name` is a file name from `list_pipelines`. The `.whittle.json` suffix is optional. A pipeline's display name also works when no other file has the same name.
 
-**Default caps.** If the caller does not set a cap, a run gets at most **50 model calls** and **30 minutes**. You can change these defaults with environment variables. A caller can still set larger caps, up to the runner's hard limits (256 model calls, 7 days, $10,000).
+**Caps.** If the caller does not set a cap, a run gets at most **50 model calls** and **30 minutes**. These values are also ceilings: a caller may ask for lower caps but never higher ones. Change them with the environment variables below (up to the runner's hard limits: 256 model calls, 7 days, $10,000).
 
 | Variable | Default |
 | --- | --- |
-| `WHITTLE_PIPELINES_DIR` | (required unless `--dir` is given) |
+| `WHITTLE_PIPELINES_DIR` | `~/.whittle/pipelines` (or `--dir`) |
 | `WHITTLE_MCP_MAX_CALLS` | `50` |
 | `WHITTLE_MCP_MAX_TIME` | `30m` |
 | `WHITTLE_MCP_MAX_COST` | none (set a USD amount to cap cost by default; models without cost data are then stopped) |
