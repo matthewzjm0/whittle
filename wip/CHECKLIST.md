@@ -8,11 +8,11 @@ Remaining work. Delete this folder once everything is done.
 - [x] Autosave, pipeline tabs, stars and search, share codes (merged).
 - [ ] Run the manual checks in `web/docs/manual-testing.md` (real providers, services, restart, plugin, mini PC).
 
-## New feature: Coding agent block (after the three above)
-- [ ] One "Coding agent" custom block with a backend setting: **Claude Code** (`claude -p`, can call skills such as `/code-review`, `/security-review`) or **OpenCode** (`opencode run`, any provider/model). Verify each CLI's current non-interactive flags and JSON output first.
-- [ ] Shared behaviour: project folder (agent workspace), prompt, time and turn limits, counts toward run model-call limits, ends with a fixed JSON verdict (e.g. `{"important": 0, "findings": [...]}`) so Check blocks can branch on it.
-- [ ] Safety: off unless `PIPELINE_ALLOW_CODING_AGENTS=true` (it edits files and runs commands; not a sandbox); locked to one folder; work on a branch/worktree and end with a diff, never auto-commit; detect installed agents and fail clearly when missing; confirm Anthropic terms for automated subscription use.
-- [ ] Starter blueprint "Review and fix until clean": agent review → Check important = 0 → (fail) agent fix → loop, max 3 retries.
+## In progress
+- [ ] Server mode on the mini PC (Docker/Proxmox, `whittle serve`, HTTP MCP at /mcp, access token, bundled SearXNG).
+- [ ] Built-in web research tools on model and agent blocks (search provider in Settings).
+- [ ] Claude Code and OpenCode integration folders (split into separate repos later).
+- Later: mobile layout, explainer page, README rewrite. Dropped: coding agent block.
 
 ## Then
 - [ ] Rebuild the plugin bundle after engine changes: `cd web && npm run plugin:build`, commit `plugin/dist/whittle.cjs`.
