@@ -6,7 +6,7 @@ export function extractHtmlDocument(text: string): string | null {
 /** Keep the rest of the response visible while presenting the detected document as a file. */
 export function splitHtmlResponse(text: string): { html: string; before: string; after: string } | null {
   let best: { html: string; start: number; end: number } | undefined;
-  for (const match of text.matchAll(/```[ \t]*(?:html)?[ \t]*\r?\n([\s\S]*?)```/gi)) {
+  for (const match of text.matchAll(/```[ \t]*(?:x?html5?|htm)?[ \t]*\r?\n([\s\S]*?)```/gi)) {
     const body = match[1];
     if (/<!doctype html\b|<html[\s>]|<body[\s>]|<script[\s>]|<canvas[\s>]/i.test(body) && (!best || body.length > best.html.length)) {
       best = { html: body, start: match.index, end: match.index + match[0].length };
