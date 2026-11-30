@@ -64,6 +64,11 @@ function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[])
   }
 }
 
+/** Wall-clock time for event handlers (never called during render). */
+function wallClock(): number {
+  return Date.now();
+}
+
 /** Parses an optional positive settings number; empty or invalid input clears the limit. */
 function positiveNumber(raw: string, max: number, integer: boolean): number | undefined {
   if (!raw.trim()) return undefined;
@@ -455,7 +460,12 @@ export function PipelineStudio() {
   function stop() {
     userStoppedRef.current = true;
     const runId = backgroundRunRef.current;
-    if (runId) void stopBackgroundRun(runId).catch(() => setError("The background run could not be stopped. It may still be running on the server."));
+    if (runId) {
+      // Keep following: the server reports the run as stopped, or delivers it if it had already finished.
+      setStatus("Stopping the background run...");
+      void stopBackgroundRun(runId).catch(() => setError("The background run could not be stopped. It may still be running on the server; try Stop again or use the Runs tab."));
+      return;
+    }
     requestRef.current?.abort();
     settleRunningNodes("stopped");
     setStatus("Stopped. No further pipeline steps will run.");
@@ -499,7 +509,7 @@ export function PipelineStudio() {
   async function streamPipelineEvents(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
     const response = await fetch("/api/pipeline", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs }),
+      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs, budget: runBudgetFromSettings(state.runSettings) }),
     });
     if (!response.ok) throw new Error((await response.json()).error || `Request failed (${response.status}).`);
     if (!response.body) throw new Error("The pipeline did not return a result stream.");
@@ -530,23 +540,28 @@ export function PipelineStudio() {
     const final = await followBackgroundRun(runId, (event) => {
       result = applyPipelineEvent(event, graph, controller.signal.aborted || userStoppedRef.current) ?? result;
     }, { signal: controller.signal });
-    if (final.status === "completed") return result ?? { text: final.output ?? "", usage: final.usage };
+    // The run record holds the complete output even when saved history clipped intermediate events.
+    if (final.status === "completed") return final.output !== undefined ? { text: final.output, usage: final.usage ?? result?.usage } : result ?? { text: "" };
     throw new Error(final.error || "The background run did not finish.");
   }
 
   async function runPipelineInBackground(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number,
     controller: AbortController, conversationId: string, pipeline: SavedPipeline): Promise<{ text: string; usage?: TokenUsage }> {
     const settings = state.runSettings;
-    const run = await startBackgroundRun({
+    // The ID is chosen here and recorded on the conversation before the request, so a reload or Stop while the
+    // start request is in flight can still find (and stop or collect) the run.
+    const runId = crypto.randomUUID();
+    backgroundRunRef.current = runId;
+    const pendingRun: PendingRun = { runId, startedAt: wallClock(), pipelineName: pipeline.name.slice(0, 128) };
+    updateConversation({ pendingRun }, conversationId);
+    await startBackgroundRun({
       graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs,
       budget: runBudgetFromSettings(settings), pipelineName: pipeline.name.slice(0, 128), pipelineId: pipeline.id.slice(0, 128), conversationId: conversationId.slice(0, 128),
-      ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
-    }, controller.signal);
-    backgroundRunRef.current = run.id;
-    const pendingRun: PendingRun = { runId: run.id, startedAt: run.createdAt, pipelineName: pipeline.name.slice(0, 128) };
-    updateConversation({ pendingRun }, conversationId);
-    setStatus(`Running "${pipeline.name}" in the background. You can close this tab; the reply will be here when you come back.`);
-    return followRunToResult(run.id, graph, controller);
+      runId, ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
+    });
+    if (userStoppedRef.current) void stopBackgroundRun(runId).catch(() => {});
+    else setStatus(`Running "${pipeline.name}" in the background. You can close this tab; the reply will be here when you come back.`);
+    return followRunToResult(runId, graph, controller);
   }
 
   /** Appends a reply, captures an HTML artifact and reports status. Shared by live and reconnected runs. */
@@ -752,7 +767,9 @@ export function PipelineStudio() {
       if (controller.signal.aborted && !userStoppedRef.current) keepPending = true;
       else if (userStoppedRef.current) { settleRunningNodes("stopped"); setStatus("Background run stopped. You can retry the last message."); }
       else if (e instanceof BackgroundRunError && e.status === 404) {
-        setError("This conversation's background run is no longer on the server (it was deleted, pruned, or the run history folder was cleared). Retry the last message to run it again.");
+        setError(wallClock() - pending.pendingRun.startedAt < 120_000
+          ? "This conversation's background run never reached the server (the page closed while it was starting). Retry the last message to run it."
+          : "This conversation's background run is no longer on the server (it was deleted, pruned, or the run history folder was cleared). Retry the last message to run it again.");
         setStatus("Background run not found.");
       } else { settleRunningNodes("failed"); setError(e instanceof Error ? e.message : "The background run failed."); setStatus("Background run failed."); }
     } finally {
@@ -848,7 +865,7 @@ export function PipelineStudio() {
       <legend>Background runs</legend>
       <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={!!busy}
         onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
-      <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder.</small>
+      <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder. The limits below apply to every pipeline run, in the background or not.</small>
       <Field label="Run cost limit (USD)" hint="Stops a run once its cost reaches this. Needs provider-reported cost or per-token prices on each model; otherwise the run stops at its first model call. Leave empty for no limit.">
         <input type="number" min={0.01} step={0.01} max={RUN_SETTING_LIMITS.maxCostUsd} placeholder="No limit" value={state.runSettings.maxCostUsd ?? ""} disabled={!!busy}
           onChange={(event) => updateRunSettings({ maxCostUsd: positiveNumber(event.target.value, RUN_SETTING_LIMITS.maxCostUsd, false) })} />

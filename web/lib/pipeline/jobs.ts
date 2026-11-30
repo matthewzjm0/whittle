@@ -66,6 +66,8 @@ export type RunStartRequest = {
   pipelineId?: string;
   conversationId?: string;
   webhookUrl?: string;
+  /** Optional client-chosen ID, so a client can record the run before the start request returns. */
+  runId?: string;
 };
 
 export const RUN_LIMITS = {
@@ -85,6 +87,8 @@ export const RUN_LIMITS = {
   labelChars: 128,
   webhookOutputChars: 2000,
   persistDebounceMs: 1500,
+  /** Finished runs younger than this are never pruned, so clients can still collect them. */
+  pruneGraceMs: 10 * 60 * 1000,
 } as const;
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -95,6 +99,8 @@ function clip(text: string | undefined, max: number): string | undefined {
 }
 
 function diskEvent(event: RunEvent): RunEvent {
+  // The final result is the reply a reconnecting client delivers; never clip it.
+  if (event.type === "complete") return event;
   return {
     ...event,
     ...(event.output === undefined ? {} : { output: clip(event.output, RUN_LIMITS.eventCharsOnDisk) }),
@@ -119,12 +125,13 @@ function text(value: unknown, max: number, min = 0): value is string {
 /** Validates a run-start body. Model and graph rules are exactly those of a streamed pipeline run. */
 export function validateRunStart(value: Record<string, unknown>): RunStartRequest {
   const allowed = ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs",
-    "budget", "pipelineName", "pipelineId", "conversationId", "webhookUrl"];
+    "budget", "pipelineName", "pipelineId", "conversationId", "webhookUrl", "runId"];
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new PipelineError("request");
   if (!text(value.pipelineName, RUN_LIMITS.labelChars)
     || !(value.pipelineId === undefined || text(value.pipelineId, RUN_LIMITS.labelChars, 1))
     || !(value.conversationId === undefined || text(value.conversationId, RUN_LIMITS.labelChars, 1))
-    || !(value.webhookUrl === undefined || text(value.webhookUrl, 2048, 1))) throw new PipelineError("request");
+    || !(value.webhookUrl === undefined || text(value.webhookUrl, 2048, 1))
+    || !(value.runId === undefined || (typeof value.runId === "string" && RUN_ID.test(value.runId)))) throw new PipelineError("request");
   if (value.webhookUrl !== undefined) parseCustomEndpoint(value.webhookUrl as string);
   const budget = validateRunBudget(value.budget);
   const { graph, models, input, maxOutputTokens, customBlocks, maxCheckRetries, timeoutMs } = value;
@@ -146,6 +153,7 @@ export function validateRunStart(value: Record<string, unknown>): RunStartReques
     ...(value.pipelineId === undefined ? {} : { pipelineId: value.pipelineId as string }),
     ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId as string }),
     ...(value.webhookUrl === undefined ? {} : { webhookUrl: value.webhookUrl as string }),
+    ...(value.runId === undefined ? {} : { runId: value.runId as string }),
   };
 }
 
@@ -164,6 +172,7 @@ export type RunManagerOptions = {
   now?: () => number;
   concurrent?: number;
   retained?: number;
+  pruneGraceMs?: number;
 };
 
 type Live = { controller: AbortController; done: Promise<void> };
@@ -172,6 +181,7 @@ export class RunManager {
   private readonly records = new Map<string, RunRecord>();
   private readonly live = new Map<string, Live>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly saving = new Map<string, Promise<void>>();
   private readonly now: () => number;
   private persisted = false;
   private loaded: Promise<void> | undefined;
@@ -238,7 +248,8 @@ export class RunManager {
   async start(request: RunStartRequest): Promise<RunSummary> {
     await this.load();
     if (this.live.size >= (this.options.concurrent ?? RUN_LIMITS.concurrent)) throw new PipelineError("runBusy");
-    const id = randomUUID();
+    if (request.runId && this.records.has(request.runId)) throw new PipelineError("request");
+    const id = request.runId ?? randomUUID();
     const at = this.now();
     const record: RunRecord = {
       id, status: "running", pipelineName: request.pipelineName,
@@ -261,10 +272,10 @@ export class RunManager {
     return summarize(record);
   }
 
-  /** Stops a running run. Returns false when it is not running. */
+  /** Stops a running run. Returns false when it is not running (including one that has just finished). */
   stop(id: string): boolean {
     const live = this.live.get(id);
-    if (!live) return false;
+    if (!live || this.records.get(id)?.status !== "running") return false;
     live.controller.abort();
     return true;
   }
@@ -279,6 +290,7 @@ export class RunManager {
     const timer = this.timers.get(id);
     if (timer) clearTimeout(timer);
     this.timers.delete(id);
+    await this.saving.get(id)?.catch(() => {});
     if (this.options.dir && this.persisted) await fs.rm(path.join(this.options.dir, `${id}.json`), { force: true }).catch(() => {});
     return true;
   }
@@ -338,6 +350,8 @@ export class RunManager {
       record.finishedAt = this.now();
       record.updatedAt = record.finishedAt;
       await this.notify(record);
+      // A finished run no longer needs full intermediate outputs in memory; keep what the disk copy keeps.
+      record.events = record.events.slice(-RUN_LIMITS.eventsOnDisk).map(diskEvent);
       await this.save(record.id);
       await this.prune();
     }
@@ -377,11 +391,20 @@ export class RunManager {
     this.timers.set(id, timer);
   }
 
-  private async save(id: string): Promise<void> {
-    const record = this.records.get(id);
-    if (!record || !this.options.dir || !this.persisted) return;
+  /** Saves are chained per run so a debounced write can never overtake or interleave with the final one. */
+  private save(id: string): Promise<void> {
     const timer = this.timers.get(id);
     if (timer) { clearTimeout(timer); this.timers.delete(id); }
+    const previous = this.saving.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => this.write(id));
+    this.saving.set(id, next);
+    void next.finally(() => { if (this.saving.get(id) === next) this.saving.delete(id); });
+    return next;
+  }
+
+  private async write(id: string): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || !this.options.dir || !this.persisted) return;
     const stored: Omit<RunRecord, "webhookUrl"> & { webhookUrl?: string } = {
       ...record,
       events: record.events.slice(-RUN_LIMITS.eventsOnDisk).map(diskEvent),
@@ -389,9 +412,11 @@ export class RunManager {
     // The webhook URL can carry a token in its path or query; it is only needed while the run is live.
     delete stored.webhookUrl;
     const file = path.join(this.options.dir, `${id}.json`);
-    const temp = `${file}.${process.pid}.tmp`;
+    const temp = `${file}.${randomUUID()}.tmp`;
     try {
       await fs.writeFile(temp, JSON.stringify(stored), "utf8");
+      // Deleted while writing: drop the snapshot instead of resurrecting the file.
+      if (!this.records.has(id)) { await fs.rm(temp, { force: true }); return; }
       await fs.rename(temp, file);
     } catch {
       record.persisted = false;
@@ -401,8 +426,15 @@ export class RunManager {
 
   private async prune(): Promise<void> {
     const limit = this.options.retained ?? RUN_LIMITS.retained;
-    const finished = [...this.records.values()].filter((record) => record.status !== "running").sort((a, b) => b.createdAt - a.createdAt);
-    for (const record of finished.slice(limit)) await this.forget(record.id);
+    const now = this.now();
+    // Oldest by finish time goes first. Live runs (still notifying or saving) and runs that finished in the
+    // last few minutes are never pruned, so a long run is not deleted the moment it completes.
+    const finished = [...this.records.values()]
+      .filter((record) => record.status !== "running" && !this.live.has(record.id) && now - (record.finishedAt ?? record.updatedAt) >= (this.options.pruneGraceMs ?? RUN_LIMITS.pruneGraceMs))
+      .sort((a, b) => (b.finishedAt ?? b.updatedAt) - (a.finishedAt ?? a.updatedAt));
+    const surplus = this.records.size - limit;
+    if (surplus <= 0) return;
+    for (const record of finished.slice(-surplus)) await this.forget(record.id);
   }
 }
 

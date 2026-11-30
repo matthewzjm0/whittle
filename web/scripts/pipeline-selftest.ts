@@ -204,6 +204,23 @@ function request(body: unknown, headers: Record<string, string> = {}, signal?: A
 const chatBody = () => ({ mode: "chat", model, messages, maxOutputTokens: 64 });
 const pipelineBody = (graph = modelGraph()) => ({ mode: "pipeline", graph, models: [model], input: "seed", maxOutputTokens: 64 });
 
+test("streamed pipeline runs enforce a request budget and report the cap", async () => {
+  let calls = 0;
+  const counting: Complete = async () => { calls++; return { text: "ok", usage: { input: 1, output: 1, cost: 0.5 } }; };
+  const response = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxCostUsd: 0.4 } }), counting);
+  const events: PipelineEvent[] = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  const final = last(events);
+  // A single-model graph makes one call; the cap is hit after it, so the run completes.
+  assert.equal(final.type, "complete");
+  assert.equal(calls, 1);
+  const rejected = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxModelCalls: 0 } }), counting);
+  assert.equal(rejected.status, 400);
+  const unknown = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxCostUsd: 1 } }), async () => ({ text: "ok", usage: { input: 1, output: 1 } }));
+  const unknownEvents: PipelineEvent[] = (await unknown.text()).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(last(unknownEvents).type, "error");
+  assert.match(last(unknownEvents).error ?? "", /reports no cost/);
+});
+
 test("default graph has no model defaults and passes input through", async () => {
   assert.deepEqual(validateGraph(defaultGraph(), []), []);
   assert.equal(defaultGraph().nodes.some((item) => item.type === "model"), false);

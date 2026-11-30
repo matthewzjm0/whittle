@@ -11,6 +11,8 @@ export const HOST_KEY_VARS: ReadonlyArray<readonly [host: string, variable: stri
   ["api.deepseek.com", "DEEPSEEK_API_KEY"],
 ];
 export const FALLBACK_KEY_VAR = "WHITTLE_API_KEY";
+/** Comma-separated extra hostnames that may receive the generic variables (WHITTLE_KEY_<ID>, WHITTLE_API_KEY). */
+export const KEY_HOSTS_VAR = "WHITTLE_KEY_HOSTS";
 
 function envSuffix(id: string): string {
   return id.toUpperCase().replace(/[^A-Z0-9]/g, "_");
@@ -37,12 +39,29 @@ export function isLocalEndpoint(baseUrl: string): boolean {
   return host === "localhost" || host === "::1" || (host !== undefined && /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host));
 }
 
+function hostMatches(host: string, known: string): boolean {
+  return host === known || host.endsWith(`.${known}`);
+}
+
+/**
+ * Generic variables are not tied to a host, and a pipeline file chooses its own model IDs and endpoints.
+ * They are therefore only sent to the well-known providers, to this machine, or to hosts the user lists
+ * in WHITTLE_KEY_HOSTS, so an untrusted file cannot point a model at its own server to collect them.
+ */
+export function genericKeysAllowed(baseUrl: string, env: Env): boolean {
+  const host = hostOf(baseUrl);
+  if (host === undefined) return false;
+  if (isLocalEndpoint(baseUrl) || HOST_KEY_VARS.some(([known]) => hostMatches(host, known))) return true;
+  const listed = (env[KEY_HOSTS_VAR] ?? "").split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+  return listed.some((known) => hostMatches(host, known));
+}
+
 /** The variables consulted for a model, in priority order. */
-export function modelKeyVars(model: Pick<StudioModel, "id" | "baseUrl">): string[] {
+export function modelKeyVars(model: Pick<StudioModel, "id" | "baseUrl">, env: Env = {}): string[] {
   const host = hostOf(model.baseUrl);
-  const hostVar = host === undefined ? undefined
-    : HOST_KEY_VARS.find(([known]) => host === known || host.endsWith(`.${known}`))?.[1];
-  return [modelKeyVar(model.id), ...(hostVar ? [hostVar] : []), FALLBACK_KEY_VAR];
+  const hostVar = host === undefined ? undefined : HOST_KEY_VARS.find(([known]) => hostMatches(host, known))?.[1];
+  const generic = genericKeysAllowed(model.baseUrl, env);
+  return [...(generic ? [modelKeyVar(model.id)] : []), ...(hostVar ? [hostVar] : []), ...(generic ? [FALLBACK_KEY_VAR] : [])];
 }
 
 export type KeyLookup = { key?: string; variable?: string; invalid?: string };
@@ -61,7 +80,7 @@ function lookup(env: Env, variables: string[]): KeyLookup {
 }
 
 export function resolveModelKey(model: Pick<StudioModel, "id" | "baseUrl">, env: Env): KeyLookup {
-  return lookup(env, modelKeyVars(model));
+  return lookup(env, modelKeyVars(model, env));
 }
 
 export function resolveBlockKey(block: Pick<CustomBlockDefinition, "id">, env: Env): KeyLookup {
@@ -92,7 +111,7 @@ export function applyKeys(models: StudioModel[], customBlocks: CustomBlockDefini
     const found = resolveModelKey(model, env);
     const local = isLocalEndpoint(model.baseUrl);
     report.models.push({
-      id: model.id, name: model.name, candidates: modelKeyVars(model), local,
+      id: model.id, name: model.name, candidates: modelKeyVars(model, env), local,
       ...(found.variable ? { variable: found.variable } : {}), ...(found.invalid ? { invalid: found.invalid } : {}),
     });
     if (found.invalid) report.invalid.push(found.invalid);

@@ -22,12 +22,18 @@ function pipelineState() {
 async function mockRuns(page: Page) {
   const calls: Array<Record<string, unknown>> = [];
   let finished = false;
+  let stopped = false;
   await page.route("**/api/pipeline", async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     calls.push(body);
-    if (body.mode === "run-start") { await route.fulfill({ json: { run: { ...baseRun, status: "running" } } }); return; }
-    if (body.mode === "run-stop") { await route.fulfill({ json: { stopped: true } }); return; }
+    if (body.mode === "run-start") { await route.fulfill({ json: { run: { ...baseRun, id: body.runId ?? runId, status: "running" } } }); return; }
+    if (body.mode === "run-stop") { stopped = true; await route.fulfill({ json: { stopped: true } }); return; }
     if (body.mode === "run-status") {
+      if (stopped) {
+        await route.fulfill({ json: { run: { ...baseRun, status: "stopped", stoppedBy: "user", error: "Stopped by user. No further pipeline steps ran.", eventCount: 1 },
+          events: Number(body.after ?? 0) >= 1 ? [] : [{ type: "error", error: "Request cancelled.", seq: 1, at: 1 }] } });
+        return;
+      }
       await route.fulfill({ json: finished
         ? { run: { ...baseRun, status: "completed", output: "Overnight result", eventCount: 2 }, events: Number(body.after ?? 0) >= 2 ? [] : [
           { type: "node-start", nodeId: "output", seq: 1, at: 1 }, { type: "complete", output: "Overnight result", seq: 2, at: 2 }] }
@@ -48,7 +54,9 @@ test("a background run survives a reload and its reply arrives after reconnectin
   await page.getByRole("textbox", { name: "Message" }).fill("Plan the week");
   await page.getByRole("button", { name: /^Send/ }).click();
   await expect(page.getByText(/in the background\. You can close this tab/).first()).toBeVisible();
-  await expect.poll(() => pendingRun(page)).toMatchObject({ runId, pipelineName: "Untitled pipeline" });
+  const startedId = () => runs.calls.find((call) => call.mode === "run-start")?.runId;
+  await expect.poll(() => pendingRun(page)).toMatchObject({ pipelineName: "Untitled pipeline" });
+  expect((await pendingRun(page)).runId).toBe(startedId());
 
   await page.reload();
   await expect(page.getByText(/Reconnected to the background run/).first()).toBeVisible();
@@ -66,8 +74,9 @@ test("Stop stops the background run on the server", async ({ page }) => {
   await page.getByRole("button", { name: /^Send/ }).click();
   await expect(page.getByText(/You can close this tab/).first()).toBeVisible();
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect.poll(() => runs.calls.some((call) => call.mode === "run-stop" && call.runId === runId)).toBe(true);
-  await expect(page.getByText(/stopped/i).first()).toBeVisible();
+  const startedId = runs.calls.find((call) => call.mode === "run-start")?.runId;
+  await expect.poll(() => runs.calls.some((call) => call.mode === "run-stop" && call.runId === startedId)).toBe(true);
+  await expect(page.getByText("Response stopped. You can retry the last message.").first()).toBeVisible();
   await expect.poll(() => pendingRun(page)).toBeNull();
 });
 

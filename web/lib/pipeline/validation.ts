@@ -1,3 +1,4 @@
+import { validateRunBudget } from "./budget";
 import type {
   CompletionResult, CustomBlockDefinition, CustomAction, Message, ModelConnection, PipelineGraph, PipelineRequest, ReasoningEffort, StudioModel, ToolCall, ToolSpec,
 } from "./types";
@@ -455,10 +456,11 @@ export function validateRequest(value: unknown): PipelineRequest {
     assertContext(value.model as StudioModel, value.messages as Message[], value.maxOutputTokens);
   } else if (value.mode === "pipeline") {
     if (!integer(value.maxOutputTokens, 1, LIMITS.outputTokens)
-      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs"])
+      || !keys(value, ["mode", "graph", "models", "input", "maxOutputTokens", "customBlocks", "maxCheckRetries", "timeoutMs", "budget"])
       || !text(value.input, LIMITS.inputChars)
       || !(value.maxCheckRetries === undefined || integer(value.maxCheckRetries, 1, LIMITS.checkRetries))
       || !(value.timeoutMs === undefined || integer(value.timeoutMs, 10_000, LIMITS.providerTimeoutMaxMs))) throw new PipelineError("request");
+    validateRunBudget(value.budget);
     validateModels(value.models);
     const customBlocks = value.customBlocks === undefined ? [] : value.customBlocks;
     validateCustomBlocks(customBlocks);

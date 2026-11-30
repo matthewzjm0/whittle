@@ -9,6 +9,7 @@ import { reachableNodes } from "./reach";
 import { validateCompletion, validateRequest } from "./validation";
 import type { AgentTools } from "./types";
 import { RunManager, runsDirectory, validateRunId, validateRunStart } from "./jobs";
+import { withRunBudget } from "./budget";
 
 /**
  * The agent workspace: the single folder the agent tools may read and write. Controlled by
@@ -163,7 +164,9 @@ export async function handlePipelineRequest(
     request.signal.addEventListener("abort", abort, { once: true });
     if (request.signal.aborted) abort();
     const agentTools = await workspaceTools();
-    const iterator = runPipeline({ ...body, complete: requestComplete, customHttp, ...(agentTools ? { agentTools } : {}), signal: controller.signal });
+    // Settings caps apply to streamed runs as well as background runs.
+    const budget = withRunBudget(requestComplete, body.budget ?? {}, controller.signal);
+    const iterator = runPipeline({ ...body, complete: budget.complete, customHttp, ...(agentTools ? { agentTools } : {}), signal: budget.signal });
     const encoder = new TextEncoder();
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
@@ -173,9 +176,12 @@ export async function handlePipelineRequest(
           if (cancelled) return;
           if (event.done) {
             request.signal.removeEventListener("abort", abort);
+            budget.dispose();
             output.close();
           } else {
-            output.enqueue(encoder.encode(`${JSON.stringify(event.value)}\n`));
+            const stopped = budget.stopReason();
+            const value = event.value.type === "error" && stopped ? { ...event.value, error: stopped.message } : event.value;
+            output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
           }
         } catch (error) {
           if (!cancelled) {
@@ -183,11 +189,13 @@ export async function handlePipelineRequest(
             output.close();
           }
           request.signal.removeEventListener("abort", abort);
+          budget.dispose();
         }
       },
       async cancel() {
         cancelled = true;
         abort();
+        budget.dispose();
         request.signal.removeEventListener("abort", abort);
         await iterator.return(undefined);
       },

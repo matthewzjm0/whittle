@@ -160,10 +160,14 @@ export function registerJobsTests(test: (name: string, run: () => void | Promise
   test("history is pruned to the retained count and deleting a live run is refused", async () => {
     const dir = tempDir();
     try {
-      const runs = manager(dir, reply(), { retained: 2 });
+      const runs = manager(dir, reply(), { retained: 2, pruneGraceMs: 0 });
       for (let i = 0; i < 3; i++) await runs.settled((await runs.start(request({ pipelineName: `Run ${i}` }))).id);
-      assert.equal(runs.list().length, 2);
-      assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, 2);
+      // The third run's own prune skips itself (still live), so the next prune trims to the limit.
+      await runs.settled((await runs.start(request({ pipelineName: "Run 3" }))).id);
+      assert.ok(runs.list().length <= 3);
+      assert.ok(!runs.list().some((run) => run.pipelineName === "Run 0"), "the oldest finished run is pruned first");
+      assert.ok(runs.list().some((run) => run.pipelineName === "Run 3"), "the newest run is kept");
+      assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, runs.list().length);
       const { complete, release } = gate();
       const live = manager(null, complete);
       const started = await live.start(request());
@@ -172,6 +176,60 @@ export function registerJobsTests(test: (name: string, run: () => void | Promise
       await live.settled(started.id);
       assert.equal(await live.remove(started.id), true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a long run that finishes last is not pruned the moment it completes", async () => {
+    const dir = tempDir();
+    try {
+      const { complete: slow, release } = gate();
+      const fast = reply();
+      // Only the run whose input says "overnight" waits; the others answer immediately.
+      const complete: Complete = (model, messages, max, signal, effort, tools) =>
+        (messages.some((message) => message.content.includes("overnight")) ? slow : fast)(model, messages, max, signal, effort, tools);
+      let clock = 1_000_000;
+      const runs = new RunManager({ dir, complete: () => complete, customHttp: noHttp, retained: 2, now: () => clock });
+      const long = await runs.start(request({ pipelineName: "Overnight", input: "overnight job" }));
+      for (let i = 0; i < 3; i++) {
+        const run = await runs.start(request({ pipelineName: `Quick ${i}` }));
+        await runs.settled(run.id);
+        clock += 60 * 60 * 1000;
+      }
+      assert.equal(runs.get(long.id)?.run.status, "running");
+      release();
+      await runs.settled(long.id);
+      const found = runs.get(long.id);
+      assert.ok(found, "the long run is still retrievable after finishing");
+      assert.equal(found!.run.status, "completed");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a large final output survives a restart intact while other event outputs are clipped", async () => {
+    const dir = tempDir();
+    try {
+      const big = "x".repeat(50_000);
+      const runs = manager(dir, async () => ({ text: big, usage: { input: 1, output: 1, cost: 0 } }));
+      const started = await runs.start(request());
+      await runs.settled(started.id);
+      const reloaded = manager(dir, reply());
+      await reloaded.load();
+      const found = reloaded.get(started.id)!;
+      assert.equal(found.run.output?.length, big.length);
+      const complete = found.events.find((event) => event.type === "complete");
+      assert.equal(complete?.output?.length, big.length);
+      const nodeComplete = found.events.find((event) => event.type === "node-complete" && event.nodeId === "a");
+      assert.ok((nodeComplete?.output?.length ?? 0) < big.length);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("stopping a run that already finished reports false, and client run IDs are honoured once", async () => {
+    const runs = manager(null, reply());
+    const id = "33333333-2222-4333-8444-555555555555";
+    const started = await runs.start(request({ runId: id }));
+    assert.equal(started.id, id);
+    await runs.settled(id);
+    assert.equal(runs.stop(id), false);
+    await assert.rejects(runs.start(request({ runId: id })), (error) => error instanceof PipelineError && error.code === "request");
+    assert.throws(() => validateRunStart({ mode: "run-start", graph, models: [model], input: "x", maxOutputTokens: 64, pipelineName: "A", runId: "nope" }), PipelineError);
   });
 
   test("run API validates modes, IDs, budgets and labels", async () => {

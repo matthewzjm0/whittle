@@ -75,18 +75,23 @@ Keys are read from the environment at run time. They are never read from the fil
    - `OPENROUTER_API_KEY` for `openrouter.ai`
    - `OPENAI_API_KEY` for `api.openai.com`
    - `DEEPSEEK_API_KEY` for `api.deepseek.com`
-3. `WHITTLE_API_KEY` as a catch-all for any other endpoint.
+3. `WHITTLE_API_KEY` as a catch-all.
+
+The generic variables (`WHITTLE_KEY_<MODEL_ID>` and `WHITTLE_API_KEY`) are only sent to the well-known hosts above, to endpoints on this machine, and to hostnames you list in `WHITTLE_KEY_HOSTS` (comma-separated, subdomains included), for example `WHITTLE_KEY_HOSTS=gateway.example.com`. A pipeline file chooses its own model IDs and endpoints, so this stops an untrusted file from pointing a model at its own server to collect your keys. Host variables such as `OPENROUTER_API_KEY` only ever go to their own host.
 
 `whittle validate` shows the variables it checks for each model and the one it would use. Models on `localhost` or `127.x.x.x` may run without a key.
 
 HTTP custom blocks read `WHITTLE_BLOCK_KEY_<BLOCK_ID>` (same naming rule). The key is optional and is sent in the block's configured auth header.
 
-Treat `WHITTLE_API_KEY` with care: it goes to every endpoint that has no more specific variable. Prefer per-model or per-host variables when a pipeline mixes providers.
+Treat `WHITTLE_API_KEY` with care: it goes to every allowed endpoint that has no more specific variable. Prefer per-model or per-host variables when a pipeline mixes providers.
+
+When `whittle run` is started by another program (cron, CI, a process spawner) with a stdin pipe that never closes, pass `--input` or `--input-file` so it does not wait for stdin.
 
 ## Other environment variables
 
 | Variable | Effect |
 | --- | --- |
+| `WHITTLE_KEY_HOSTS` | Comma-separated extra hostnames allowed to receive `WHITTLE_KEY_<MODEL_ID>` and `WHITTLE_API_KEY`. |
 | `PIPELINE_ALLOW_LOOPBACK=true` | Allow model and HTTP block endpoints on this machine (`localhost`, `127.0.0.1`, `::1`), the same switch as the web server. Off by default. |
 | `PIPELINE_WORKSPACE` | Default agent workspace folder. |
 | `PIPELINE_ALLOW_COMMANDS=true` | Also give agents `run_command` (only together with agent tools). This is **not a sandbox**: commands run with your user's permissions. |
@@ -159,7 +164,7 @@ Do not commit a config file that contains a real key.
 ## Safety notes
 
 - **Money.** Runs call paid models with your keys. The CLI applies only the caps you pass. The MCP server always applies default call and time caps because the caller is an automated agent.
-- **Keys.** Keys come from the environment only. They are held in process memory for the length of a run, sent only to the endpoint they belong to, and never written to output, NDJSON events, MCP results or logs.
+- **Keys.** Keys come from the environment only. They are held in process memory for the length of a run and never written to output, NDJSON events, MCP results or logs. Host variables go only to their host; generic variables go only to the well-known providers, this machine, or hosts in `WHITTLE_KEY_HOSTS` (see above).
 - **Files.** The MCP server only opens plain file names inside its pipelines folder. It rejects paths, `..`, hidden files and symlinks that resolve outside the folder. Treat pipeline files like code: prompts and HTTP blocks run with your keys.
 - **Agent tools** stay off unless you enable them (`--allow-agent-tools` or `WHITTLE_ALLOW_AGENT_TOOLS=true`). When enabled, agents can read and write files only inside the workspace folder. For the MCP server, that is `PIPELINE_WORKSPACE`, or `.pipeline-workspace` inside the pipelines folder. Hidden folders are never listed as pipelines, so agents cannot add runnable pipelines. `run_command` additionally needs `PIPELINE_ALLOW_COMMANDS=true` and is not a sandbox.
 - **Network.** Model and HTTP block requests go through the same guarded adapters as the web server: HTTPS to public addresses with DNS pinning, and loopback only with `PIPELINE_ALLOW_LOOPBACK=true`.

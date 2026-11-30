@@ -199,4 +199,6 @@ export type PipelineRequest =
       maxCheckRetries?: number;
       /** Optional per-request provider timeout override, clamped by LIMITS.providerTimeoutMaxMs. */
       timeoutMs?: number;
+      /** Optional per-run caps (see budget.ts), enforced on the server for streamed runs too. */
+      budget?: { maxCostUsd?: number; maxModelCalls?: number; maxDurationMs?: number };
     };
