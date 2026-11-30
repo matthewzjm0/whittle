@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { BUDGET_LIMITS } from "../../lib/pipeline/budget";
 import type { RunBudget } from "../../lib/pipeline/budget";
-import { RunManager, validateRunId, validateRunStart } from "../../lib/pipeline/jobs";
+import { RUN_LIMITS, RunManager, validateRunId, validateRunStart } from "../../lib/pipeline/jobs";
 import type { RunEvent, RunSummary } from "../../lib/pipeline/jobs";
 import { LIMITS, safeError } from "../../lib/pipeline/limits";
 import type { AgentTools, Complete, CustomHttp } from "../../lib/pipeline/types";
@@ -26,7 +26,7 @@ const RESULT_OUTPUT_CHARS = 100_000;
 export class McpToolError extends Error {}
 
 export type McpConfig = {
-  /** Caps applied when the caller omits them. */
+  /** Caps applied when the caller omits them, and ceilings the caller cannot raise (WHITTLE_MCP_MAX_*). */
   defaultMaxModelCalls: number;
   defaultMaxDurationMs: number;
   defaultMaxCostUsd?: number;
@@ -138,7 +138,7 @@ export function createMcpHandlers(context: McpContext) {
     try {
       const stat = await fs.stat(real);
       if (!stat.isFile()) throw new SetupError("Not a regular file.");
-      if (stat.size > MAX_FILE_BYTES) throw new SetupError("Pipeline file is larger than 2 MiB.");
+      if (stat.size > MAX_FILE_BYTES) throw new SetupError("Pipeline file is larger than 8 MiB.");
       return parsePipelineText(await fs.readFile(real, "utf8"));
     } catch (error) {
       throw new McpToolError(error instanceof SetupError ? error.message : "Cannot read the pipeline file.");
@@ -279,11 +279,14 @@ export function createMcpHandlers(context: McpContext) {
     if (seconds !== undefined && !(typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 1 && seconds <= maxSeconds)) {
       throw new McpToolError(`max_duration_seconds must be from 1 to ${maxSeconds}.`);
     }
-    const maxCostUsd = (cost as number | undefined) ?? context.config.defaultMaxCostUsd;
+    // The operator's WHITTLE_MCP_MAX_* values are ceilings: an agent may ask for less, never more.
+    const ceilingCost = context.config.defaultMaxCostUsd;
+    const requestedCost = cost as number | undefined;
+    const maxCostUsd = requestedCost === undefined ? ceilingCost : ceilingCost === undefined ? requestedCost : Math.min(requestedCost, ceilingCost);
     return {
       ...(maxCostUsd === undefined ? {} : { maxCostUsd }),
-      maxModelCalls: (calls as number | undefined) ?? context.config.defaultMaxModelCalls,
-      maxDurationMs: seconds === undefined ? context.config.defaultMaxDurationMs : Math.round((seconds as number) * 1000),
+      maxModelCalls: Math.min((calls as number | undefined) ?? context.config.defaultMaxModelCalls, context.config.defaultMaxModelCalls),
+      maxDurationMs: Math.min(seconds === undefined ? context.config.defaultMaxDurationMs : Math.round((seconds as number) * 1000), context.config.defaultMaxDurationMs),
     };
   }
 
@@ -298,6 +301,10 @@ export function createMcpHandlers(context: McpContext) {
     if (!report.ok) throw new McpToolError(`The pipeline is invalid: ${report.errors.join(" ")}`);
     if (report.agentBlocks && !context.config.agentTools) {
       throw new McpToolError("This pipeline has Agent blocks, which need agent file tools. Start the MCP server with WHITTLE_ALLOW_AGENT_TOOLS=true to allow them.");
+    }
+    // Sharing the web app's manager: keep one slot free so agents can never lock people out of their own runs.
+    if (context.manager && manager.running() >= RUN_LIMITS.concurrent - 1) {
+      throw new McpToolError("The server is busy with other runs; one slot is kept free for the web app. Try again when a run finishes.");
     }
     const { models, customBlocks } = applyKeys(pipeline.models, pipeline.customBlocks, context.env);
     let summary: RunSummary;

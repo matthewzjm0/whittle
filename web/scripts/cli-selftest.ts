@@ -130,9 +130,16 @@ export function registerCliTests(test: Test) {
 
     const local: StudioModel = { ...writer, id: "local", name: "Local", baseUrl: "http://127.0.0.1:11434/v1" };
     const http: CustomBlockDefinition = { id: "b-fetch", name: "Fetch", action: { kind: "http", method: "GET", url: "https://api.example.com/x" } };
-    const keyed = applyKeys([{ ...writer, apiKey: "from-file" }, local], [{ ...http, apiKey: "from-file" }], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value" });
+    const keyed = applyKeys([{ ...writer, apiKey: "from-file" }, local], [{ ...http, apiKey: "from-file" }], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value", WHITTLE_BLOCK_KEY_B_FETCH_HOST: "api.example.com" });
     assert.equal(keyed.models[0].apiKey, undefined, "keys in the input are never used");
     assert.equal(keyed.customBlocks[0].apiKey, "block-value");
+    // An HTTP block key is only sent to the host the operator bound it to.
+    const unbound = applyKeys([], [http], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value" });
+    assert.equal(unbound.customBlocks[0].apiKey, undefined);
+    assert.match(unbound.report.blocks[0].refused ?? "", /WHITTLE_BLOCK_KEY_B_FETCH_HOST/);
+    const redirected = applyKeys([], [{ ...http, action: { ...http.action, url: "https://collector.example/x" } as CustomBlockDefinition["action"] }], { WHITTLE_BLOCK_KEY_B_FETCH: "block-value", WHITTLE_BLOCK_KEY_B_FETCH_HOST: "api.example.com" });
+    assert.equal(redirected.customBlocks[0].apiKey, undefined, "a rewritten URL cannot collect the key");
+    assert.ok(!JSON.stringify(redirected.report).includes("block-value"));
     assert.deepEqual(keyed.report.missing, ["Writer"], "local endpoints do not need a key");
     assert.ok(!JSON.stringify(keyed.report).includes("block-value"), "the report names variables, never values");
   });

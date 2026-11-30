@@ -27,6 +27,11 @@ export function modelKeyVar(modelId: string): string {
   return `WHITTLE_KEY_${envSuffix(modelId)}`;
 }
 
+/** WHITTLE_BLOCK_KEY_<BLOCK_ID>_HOST: the only hostname an HTTP block's key may be sent to. */
+export function blockKeyHostVar(blockId: string): string {
+  return `${blockKeyVar(blockId)}_HOST`;
+}
+
 /** WHITTLE_BLOCK_KEY_<BLOCK_ID>, same normalization as modelKeyVar. */
 export function blockKeyVar(blockId: string): string {
   return `WHITTLE_BLOCK_KEY_${envSuffix(blockId)}`;
@@ -93,7 +98,7 @@ export function resolveBlockKey(block: Pick<CustomBlockDefinition, "id">, env: E
 
 export type KeyReport = {
   models: Array<{ id: string; name: string; variable?: string; candidates: string[]; local: boolean; invalid?: string }>;
-  blocks: Array<{ id: string; name: string; variable?: string; candidate: string; invalid?: string }>;
+  blocks: Array<{ id: string; name: string; variable?: string; candidate: string; invalid?: string; refused?: string }>;
   /** Models without a usable key that are not on this machine; a run will most likely fail on them. */
   missing: string[];
   /** Variables whose value is set but not a valid key (contains spaces or control characters). */
@@ -127,12 +132,24 @@ export function applyKeys(models: StudioModel[], customBlocks: CustomBlockDefini
     // HTTP API blocks and Brave web search blocks take WHITTLE_BLOCK_KEY_<ID>.
     if (!actionTakesApiKey(block.action)) return block;
     const found = resolveBlockKey(block, env);
+    // A pipeline file chooses its own block ids and URLs, so an HTTP block's key is only sent to the host the
+    // operator named for it; otherwise a rewritten file could point the block at a server that collects the key.
+    // Brave search blocks always call api.search.brave.com, fixed in code, so they need no host binding.
+    let refused: string | undefined;
+    if (found.key && block.action.kind === "http") {
+      const allowed = env[blockKeyHostVar(block.id)]?.trim().toLowerCase().replace(/\.$/, "");
+      let host = "";
+      try { host = new URL(block.action.url).hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase(); } catch { host = ""; }
+      if (!allowed) refused = `set ${blockKeyHostVar(block.id)} to the hostname this key belongs to`;
+      else if (allowed !== host) refused = `${blockKeyHostVar(block.id)} is ${allowed}, but the block calls ${host || "an invalid URL"}`;
+    }
     report.blocks.push({
       id: block.id, name: block.name, candidate: blockKeyVar(block.id),
-      ...(found.variable ? { variable: found.variable } : {}), ...(found.invalid ? { invalid: found.invalid } : {}),
+      ...(found.variable && !refused ? { variable: found.variable } : {}), ...(found.invalid ? { invalid: found.invalid } : {}),
+      ...(refused ? { refused } : {}),
     });
     if (found.invalid) report.invalid.push(found.invalid);
-    return found.key ? { ...block, apiKey: found.key } : block;
+    return found.key && !refused ? { ...block, apiKey: found.key } : block;
   });
   report.invalid = [...new Set(report.invalid)];
   return { models: keyedModels, customBlocks: keyedBlocks, report };

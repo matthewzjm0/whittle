@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { authorize, bearerToken, configuredToken, safeEqual, sessionValue } from "../lib/server/auth";
+import { hostAllowed } from "../lib/pipeline/http";
+import { authorize, bearerToken, configuredToken, safeEqual, SESSION_MAX_AGE_MS, sessionValue, validSession } from "../lib/server/auth";
 
 const TOKEN = "a-long-test-access-token-0123456789";
 
@@ -31,6 +32,28 @@ export function registerAuthTests(test: (name: string, run: () => void | Promise
     assert.deepEqual(await authorize({ path: "/builder", cookie, token: TOKEN }), { action: "allow" });
     assert.equal((await authorize({ path: "/builder", cookie: await sessionValue(`${TOKEN}-old`), token: TOKEN })).action, "login");
     assert.equal((await authorize({ path: "/builder", cookie: TOKEN, token: TOKEN })).action, "login");
+  });
+
+  test("session cookies expire on the server and cannot be forged by changing the time", async () => {
+    const now = 1_800_000_000_000;
+    const fresh = await sessionValue(TOKEN, now - 1000);
+    assert.equal(await validSession(fresh, TOKEN, now), true);
+    assert.equal(await validSession(await sessionValue(TOKEN, now - SESSION_MAX_AGE_MS - 1), TOKEN, now), false);
+    assert.equal(await validSession(await sessionValue(TOKEN, now + 10 * 60_000), TOKEN, now), false);
+    const [, mac] = fresh.split(".");
+    assert.equal(await validSession(`${now}.${mac}`, TOKEN, now), false, "the issue time is covered by the MAC");
+    assert.equal(await validSession("garbage", TOKEN, now), false);
+    assert.equal((await authorize({ path: "/builder", cookie: await sessionValue(TOKEN, now - SESSION_MAX_AGE_MS - 1), token: TOKEN, now })).action, "login");
+  });
+
+  test("local mode refuses DNS-rebinding host names but allows loopback, IPs and listed hosts", () => {
+    assert.equal(hostAllowed("localhost:3000", {}), true);
+    assert.equal(hostAllowed("127.0.0.1:3000", {}), true);
+    assert.equal(hostAllowed("192.168.1.20:3000", {}), true);
+    assert.equal(hostAllowed("[::1]:3000", {}), true);
+    assert.equal(hostAllowed("attacker.example:3000", {}), false);
+    assert.equal(hostAllowed("whittle.lan:3000", { WHITTLE_ALLOWED_HOSTS: "whittle.lan" }), true);
+    assert.equal(hostAllowed("attacker.example", { WHITTLE_ACCESS_TOKEN: "a-long-test-access-token-0123456789" }), true, "with a token, auth blocks rebinding");
   });
 
   test("short tokens are refused as misconfiguration and helpers behave", async () => {

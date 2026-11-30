@@ -95,6 +95,9 @@ export function validatePipeline(pipeline: ParsedPipelineFile, env: Env, options
     if (model.invalid) warnings.push(`${model.invalid} is set but is not a valid key (no spaces or control characters allowed).`);
     else if (!model.variable && !model.local) warnings.push(`No API key for model "${model.name}". Set ${model.candidates.join(" or ")}.`);
   }
+  for (const block of report.blocks) {
+    if (block.refused) warnings.push(`Key for block "${block.name}" was not used: ${block.refused}.`);
+  }
   for (const block of report.blocks) if (block.invalid) warnings.push(`${block.invalid} is set but is not a valid key.`);
   if (agentBlocks && !options.agentToolsEnabled) {
     warnings.push("This pipeline has Agent blocks; they need agent file tools (--allow-agent-tools, or WHITTLE_ALLOW_AGENT_TOOLS=true for the MCP server).");

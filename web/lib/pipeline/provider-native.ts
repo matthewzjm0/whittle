@@ -169,11 +169,20 @@ type GeminiPart = Record<string, unknown>;
  */
 export class SignatureCache {
   private readonly entries = new Map<string, string>();
-  constructor(private readonly max = 1024) {}
+  private chars = 0;
+  /** Bounded by entry count and by total characters, so one endpoint cannot fill server memory. */
+  constructor(private readonly max = 1024, private readonly maxChars = 4 * 1024 * 1024) {}
   set(id: string, signature: string): void {
-    this.entries.delete(id);
+    const previous = this.entries.get(id);
+    if (previous !== undefined) { this.chars -= previous.length; this.entries.delete(id); }
+    if (signature.length > this.maxChars) return;
     this.entries.set(id, signature);
-    while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value as string);
+    this.chars += signature.length;
+    while (this.entries.size > this.max || this.chars > this.maxChars) {
+      const oldest = this.entries.keys().next().value as string;
+      this.chars -= this.entries.get(oldest)!.length;
+      this.entries.delete(oldest);
+    }
   }
   get(id: string): string | undefined { return this.entries.get(id); }
 }

@@ -93,19 +93,46 @@ export const PIPELINE_FENCE = "whittle-pipeline";
  * Accepts either the raw JSON file or shared text (Markdown, a chat message, a .txt) that contains a
  * ```whittle-pipeline fenced block. Anything around the block is ignored, so a pasted message works as is.
  */
-export function extractPipelineJson(text: string): string {
-  const code = findShareCode(text);
-  if (code) {
-    try { return unpackPipeline(text); }
-    catch (error) { throw new PipelineFileError(error instanceof PipelinePackError ? error.message : "This share code is damaged."); }
+/**
+ * Fenced blocks found by a single line-by-line scan (linear time even on hostile input). An unclosed fence ends
+ * the scan, so nothing after it is treated as a block.
+ */
+function fencedBlocks(text: string): Array<{ info: string; body: string }> {
+  const lines = text.split("\n");
+  const blocks: Array<{ info: string; body: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^[ \t]*(`{3,}|~{3,})[ \t]*(.*)$/.exec(lines[i]);
+    if (!open) continue;
+    const marker = open[1];
+    let close = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j].trim();
+      if (candidate.length >= marker.length && candidate[0] === marker[0] && /^(`+|~+)$/.test(candidate)) { close = j; break; }
+    }
+    if (close < 0) break;
+    blocks.push({ info: open[2].trim().toLowerCase(), body: lines.slice(i + 1, close).join("\n") });
+    i = close;
   }
+  return blocks;
+}
+
+/**
+ * Accepts the raw JSON file, shared text (Markdown, a chat message, a .txt) containing a ```whittle-pipeline
+ * fenced block, or a share code on a line of its own. JSON and fenced data win over share codes, so a code
+ * quoted inside a prompt can never replace the pipeline being shared.
+ */
+export function extractPipelineJson(text: string): string {
   const trimmed = text.trim();
   if (trimmed.startsWith("{")) return trimmed;
-  const fence = /(`{3,}|~{3,})[ \t]*whittle-pipeline[^\n]*\n([\s\S]*?)\n[ \t]*\1/i.exec(text);
-  if (fence) return fence[2];
+  const blocks = fencedBlocks(text);
+  const fenced = blocks.find((block) => block.info.startsWith(PIPELINE_FENCE));
+  if (fenced) return fenced.body;
   // A plain ```json block holding a Whittle file (for example after an editor re-labelled the fence).
-  for (const match of text.matchAll(/(`{3,})[ \t]*json[^\n]*\n([\s\S]*?)\n[ \t]*\1/gi)) {
-    if (match[2].includes(`"${PIPELINE_FILE_FORMAT}"`)) return match[2];
+  const json = blocks.find((block) => block.info.startsWith("json") && block.body.includes(`"${PIPELINE_FILE_FORMAT}"`));
+  if (json) return json.body;
+  if (findShareCode(text)) {
+    try { return unpackPipeline(text); }
+    catch (error) { throw new PipelineFileError(error instanceof PipelinePackError ? error.message : "This share code is damaged."); }
   }
   return trimmed;
 }

@@ -455,7 +455,9 @@ export class RunManager {
           onCheckpoint: (checkpoint: RunCheckpoint) => {
             record.checkpoint = checkpoint;
             record.spend = budget.spent();
-            this.schedule(record.id);
+            // Saved at once (saves are serialized per run), so spend recorded before a crash is never lost and a
+            // resumed run's caps count it. Only calls still in flight when the server died can go uncounted.
+            void this.save(record.id);
           },
         } : {}),
         ...(resumeFrom ? { resumeFrom } : {}),

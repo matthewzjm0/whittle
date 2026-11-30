@@ -35,13 +35,29 @@ export function safeEqual(a: string, b: string): boolean {
 }
 
 /**
- * The session cookie value: an HMAC of a fixed label keyed by the token, so the cookie never contains the
- * token itself and changing the token signs everyone out.
+ * The session cookie value: an issue time plus an HMAC of it keyed by the token, so the cookie never contains
+ * the token itself, changing the token signs everyone out, and the server enforces the 30-day lifetime.
  */
-export async function sessionValue(token: string): Promise<string> {
+export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+async function sessionMac(token: string, issuedAt: number): Promise<string> {
   const key = await crypto.subtle.importKey("raw", bytes(token) as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes("whittle-session-v1") as BufferSource));
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes(`whittle-session-v2:${issuedAt}`) as BufferSource));
   return Array.from(mac, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** `<issued-at>.<mac>`: the server checks the age itself, so an old or copied cookie stops working after 30 days. */
+export async function sessionValue(token: string, issuedAt = Date.now()): Promise<string> {
+  const at = Math.floor(issuedAt);
+  return `${at}.${await sessionMac(token, at)}`;
+}
+
+export async function validSession(cookie: string, token: string, now = Date.now()): Promise<boolean> {
+  const match = /^(\d{1,15})\.([0-9a-f]{64})$/.exec(cookie);
+  if (!match) return false;
+  const issuedAt = Number(match[1]);
+  if (issuedAt > now + 5 * 60_000 || now - issuedAt > SESSION_MAX_AGE_MS) return false;
+  return safeEqual(match[2], await sessionMac(token, issuedAt));
 }
 
 export function bearerToken(authorization: string | null | undefined): string | undefined {
@@ -55,6 +71,7 @@ export async function authorize(request: {
   cookie?: string;
   authorization?: string | null;
   token: string | undefined;
+  now?: number;
 }): Promise<AuthDecision> {
   const { path, token } = request;
   const isMcp = path === "/mcp" || path.startsWith("/mcp/");
@@ -66,7 +83,7 @@ export async function authorize(request: {
   if (PUBLIC_PATHS.some((pattern) => pattern.test(path))) return { action: "allow" };
   const bearer = bearerToken(request.authorization);
   if (bearer && safeEqual(bearer, token)) return { action: "allow" };
-  if (request.cookie && safeEqual(request.cookie, await sessionValue(token))) return { action: "allow" };
+  if (request.cookie && await validSession(request.cookie, token, request.now)) return { action: "allow" };
   // Browsers get the login page; APIs and agents get a plain 401.
   if (isMcp || path.startsWith("/api/")) return { action: "unauthorized", message: "Missing or invalid access token." };
   return { action: "login" };

@@ -83,7 +83,7 @@ The generic variables (`WHITTLE_KEY_<MODEL_ID>` and `WHITTLE_API_KEY`) are only 
 
 `whittle validate` shows the variables it checks for each model and the one it would use. Models on `localhost` or `127.x.x.x` may run without a key.
 
-HTTP custom blocks read `WHITTLE_BLOCK_KEY_<BLOCK_ID>` (same naming rule). The key is optional and is sent in the block's configured auth header. Web search blocks using Brave Search read the same variable and send it only to `api.search.brave.com` as `X-Subscription-Token`; without it the block fails with a clear error. SearXNG search and Fetch page blocks take no key.
+HTTP custom blocks read `WHITTLE_BLOCK_KEY_<BLOCK_ID>` (same naming rule), and only use it when `WHITTLE_BLOCK_KEY_<BLOCK_ID>_HOST` names the exact hostname the block calls (for example `WHITTLE_BLOCK_KEY_CRM_API_HOST=api.example.com`); otherwise the key is not sent and `validate` says why. A pipeline file chooses its own block ids and URLs, so this stops a rewritten file from pointing a block at a server that collects the key. The key is sent in the block's configured auth header. Web search blocks using Brave Search read the same variable and send it only to `api.search.brave.com` as `X-Subscription-Token`; without it the block fails with a clear error. SearXNG search and Fetch page blocks take no key.
 
 Treat `WHITTLE_API_KEY` with care: it goes to every allowed endpoint that has no more specific variable. Prefer per-model or per-host variables when a pipeline mixes providers.
 
@@ -179,6 +179,8 @@ The repository is also a Claude Code plugin marketplace. The plugin bundles the 
 Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle for both integrations with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
 
 Pipeline files can also be shared Markdown ("Copy as text") or a plain `WHITTLE1.` share code; both work wherever a `.whittle.json` file does. Encrypted `WHITTLE1E.` codes must be unlocked in the app.
+
+Limits for agent-started runs (`WHITTLE_MCP_MAX_CALLS`, `WHITTLE_MCP_MAX_TIME`, `WHITTLE_MCP_MAX_COST`) are both the defaults and ceilings: an agent may ask for lower limits, never higher ones. On a server, agents also leave one run slot free for the web app.
 
 ## Safety notes
 

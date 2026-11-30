@@ -35,6 +35,15 @@ async function rejects(promise: Promise<unknown>, pattern: RegExp) {
 }
 
 export function registerMcpTests(test: Test) {
+  test("MCP caps from the operator are ceilings an agent cannot raise", async () => {
+    const { dir } = folder();
+    const mcp = handlers(dir, echoComplete(), {}, { defaultMaxModelCalls: 5, defaultMaxDurationMs: 60_000, defaultMaxCostUsd: 1 });
+    const result = await mcp.runPipeline({ name: "chain", input: "go", max_model_calls: 200, max_duration_seconds: 86_400, max_cost_usd: 500, wait: true });
+    assert.deepEqual(result.budget, { max_cost_usd: 1, max_model_calls: 5, max_duration_seconds: 60 });
+    const lower = await mcp.runPipeline({ name: "chain", input: "go", max_model_calls: 2, max_cost_usd: 0.5, wait: true });
+    assert.deepEqual(lower.budget, { max_cost_usd: 0.5, max_model_calls: 2, max_duration_seconds: 60 });
+  });
+
   test("MCP list_pipelines and validate_pipeline report descriptions and example inputs", async () => {
     const { dir } = folder();
     const mcp = handlers(dir);

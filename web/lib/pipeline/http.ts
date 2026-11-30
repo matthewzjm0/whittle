@@ -48,7 +48,11 @@ const LIBRARY_MODES = new Set(["library-save", "library-list"]);
  * The server's pipeline library: the folder the network MCP endpoint reads, so agents can find pipelines that
  * were published from the web app. Loaded lazily because it pulls in the MCP handlers.
  */
-async function handleLibraryRequest(body: Record<string, unknown>): Promise<{ status: number; data: unknown }> {
+async function handleLibraryRequest(body: Record<string, unknown>, authority: string): Promise<{ status: number; data: unknown }> {
+  // The library feeds agents that run with server keys. Without an access token, only this machine may change it.
+  if (!process.env.WHITTLE_ACCESS_TOKEN?.trim() && !isLoopbackHost(hostname(authority))) {
+    return { status: 403, data: { error: "Publishing to agents from another device needs server mode. Set WHITTLE_ACCESS_TOKEN on the server, or open Whittle at http://localhost." } };
+  }
   const { agentHub } = await import("../server/hub");
   const { McpToolError } = await import("../../cli/mcp/handlers");
   try {
@@ -62,7 +66,10 @@ async function handleLibraryRequest(body: Record<string, unknown>): Promise<{ st
     return { status: 200, data: await hub.handlers.savePipeline({ content: body.content, ...(body.overwrite ? { overwrite: true } : {}) }) };
   } catch (error) {
     // Library errors are written for people (file exists, invalid pipeline); anything else stays generic.
-    if (error instanceof McpToolError) return { status: 400, data: { error: error.message } };
+    if (error instanceof McpToolError) {
+      const status = /already exists/.test(error.message) ? 409 : /folder is not available/.test(error.message) ? 503 : 400;
+      return { status, data: { error: error.message } };
+    }
     if (error instanceof PipelineError) return { status: error.status, data: { error: error.message } };
     return { status: 503, data: { error: "The server's pipeline library is not available." } };
   }
@@ -107,6 +114,30 @@ export async function handleRunRequest(body: Record<string, unknown>, manager: R
   }
 }
 
+function hostname(authority: string): string {
+  try { return new URL(`http://${authority}`).hostname.replace(/^\[|\]$/g, "").toLowerCase(); } catch { return ""; }
+}
+
+function isLoopbackHost(host: string): boolean {
+  return host === "localhost" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
+ * DNS-rebinding guard for local mode (no access token): a page on an attacker's domain can make its name
+ * resolve to this machine, and then Origin and Host match. Only loopback names, IP literals, and hostnames the
+ * operator lists in WHITTLE_ALLOWED_HOSTS (or the dev origin list) are accepted. With a token, the session
+ * cookie (SameSite=Strict, unknown to other sites) or the Bearer token already blocks this.
+ */
+export function hostAllowed(authority: string, env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  if (env.WHITTLE_ACCESS_TOKEN?.trim()) return true;
+  const host = hostname(authority);
+  if (!host) return false;
+  if (isLoopbackHost(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return true;
+  const listed = [env.WHITTLE_ALLOWED_HOSTS, env.PIPELINE_ALLOWED_DEV_ORIGINS].flatMap((value) => (value ?? "").split(","))
+    .map((item) => hostname(item.trim())).filter(Boolean);
+  return listed.includes(host);
+}
+
 export function validateSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
   const site = request.headers.get("sec-fetch-site");
@@ -118,7 +149,7 @@ export function validateSameOrigin(request: Request): void {
     const parsed = new URL(origin ?? "");
     originMatches = parsed.origin === origin && parsed.host === authority && parsed.protocol === url.protocol;
   } catch { /* Missing or malformed Origin is rejected below. */ }
-  if (request.method !== "POST" || !originMatches || (site !== null && site !== "same-origin")) {
+  if (request.method !== "POST" || !originMatches || (site !== null && site !== "same-origin") || !hostAllowed(authority)) {
     throw new PipelineError("origin");
   }
   if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
@@ -174,7 +205,7 @@ export async function handlePipelineRequest(
     checkAbort(request.signal);
     const raw = await readBody(request);
     if (raw && typeof raw === "object" && !Array.isArray(raw) && LIBRARY_MODES.has((raw as { mode?: unknown }).mode as string)) {
-      const result = await handleLibraryRequest(raw as Record<string, unknown>);
+      const result = await handleLibraryRequest(raw as Record<string, unknown>, request.headers.get("host") ?? new URL(request.url).host);
       return Response.json(result.data, { status: result.status, headers });
     }
     if (raw && typeof raw === "object" && !Array.isArray(raw) && RUN_MODES.has((raw as { mode?: unknown }).mode as string)) {

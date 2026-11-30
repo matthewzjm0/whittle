@@ -12,7 +12,8 @@ export const ENCRYPTED_PREFIX = "WHITTLE1E.";
 const PBKDF2_ITERATIONS = 310_000;
 /** Decompressed size cap, matching the pipeline file limit, so a crafted code cannot exhaust memory. */
 const MAX_UNPACKED_BYTES = 2 * 1024 * 1024;
-const CODE = /WHITTLE1(E?)\.([A-Za-z0-9_-]{8,})/;
+/** A share code counts only on a line of its own, so a code quoted inside a prompt or description is just text. */
+const CODE = /^[ \t]*WHITTLE1(E?)\.([A-Za-z0-9_-]{8,})[ \t]*$/m;
 
 export class PipelinePackError extends Error {}
 
@@ -53,7 +54,7 @@ function inflate(bytes: Uint8Array): string {
   return strFromU8(out);
 }
 
-/** Finds a share code anywhere in pasted text. */
+/** Finds a share code that sits on its own line in pasted text (or is the whole text). */
 export function findShareCode(text: string): { encrypted: boolean; payload: string } | undefined {
   const match = CODE.exec(text);
   return match ? { encrypted: match[1] === "E", payload: match[2] } : undefined;
