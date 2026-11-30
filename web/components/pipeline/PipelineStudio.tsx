@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableNodes, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
-import type { CustomBlockDefinition, DelegationAuto, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
+import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, formatEstimate, LIMITS, reachableNodes, validateGraph } from "@/lib/pipeline";
+import type { CustomBlockDefinition, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { Field } from "./Field";
 import { ModelDialog } from "./ModelDialog";
 import { CustomBlockDialog } from "./CustomBlockDialog";
@@ -19,6 +19,7 @@ import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { ArtifactPanel } from "./ArtifactPanel";
 import { RunsView } from "./RunsView";
+import { BlockInspector } from "./BlockInspector";
 import { SettingsView } from "./SettingsView";
 import { saveArtifact } from "./artifact-state";
 import { extractHtmlDocument } from "./html-preview";
@@ -36,7 +37,7 @@ import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFin
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { backgroundRunBody, chatFitOptions, chatPipelineGraph, resumeRunBody } from "./run-request";
 import type { ChatMessage, Conversation, PendingRun, SavedPipeline } from "./studio-state";
-import { BLOCKS, customBlockKind, customBlockSummary, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY, workspaceSecrets } from "./studio-helpers";
+import { BLOCKS, customBlockKind, pipelineSearchText, saveActivePipeline, wallClock, withTabs, WORKER_INPUT_HISTORY, workspaceSecrets } from "./studio-helpers";
 import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
 
@@ -296,32 +297,6 @@ export function PipelineStudio() {
     setInspectorOpen(true);
     setSidebarOpen(false);
     setStatus("Block added. Connect its ports to include it in the pipeline.");
-  }
-
-  function updateNode(patch: Partial<PipelineNode>) {
-    if (!selectedNode || busy) return;
-    changeGraph({ ...state.graph, nodes: state.graph.nodes.map((n) => n.id === selectedNode.id ? { ...n, ...patch } : n) });
-  }
-
-  function updateDelegated(patch: Partial<PipelineNode>, remove: Array<keyof PipelineNode> = []) {
-    if (!selectedNode || busy) return;
-    const nodes = state.graph.nodes.map((node) => {
-      if (node.id !== selectedNode.id) return node;
-      const next = { ...node, ...patch };
-      for (const key of remove) delete next[key];
-      return next;
-    });
-    changeGraph({ ...state.graph, nodes });
-  }
-
-  function setModelMode(mode: "single" | "orchestrator" | "worker" | "assembler") {
-    if (!selectedNode || busy || (selectedNode.type !== "model" && selectedNode.type !== "delegated")) return;
-    if (selectedNode.type === "model" && (selectedNode.modelMode ?? "single") === mode) return;
-    if (selectedNode.type === "delegated" && !window.confirm("Convert this legacy Team block? Its internal worker settings will be removed. Connect Worker blocks to the new Orchestrator. You can undo this change.")) return;
-    const leader = selectedNode.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models).leader?.id : selectedNode.modelId;
-    const next: PipelineNode = { ...selectedNode, type: "model", modelMode: mode, modelId: leader ?? state.models[0]?.id ?? "" };
-    for (const key of ["leaderAuto", "leaderPool", "workerAuto", "workerPool", "workerModelIds", "validatorModelId", "maxWorkers"] as const) delete next[key];
-    changeGraph({ ...state.graph, nodes: state.graph.nodes.map((node) => node.id === next.id ? next : node) });
   }
 
   function updateConversation(patch: Partial<Conversation>, id = conversation?.id) {
@@ -1001,9 +976,6 @@ export function PipelineStudio() {
 
   const selectedOutput = selectedId && Object.hasOwn(outputs, selectedId) ? outputs[selectedId] : undefined;
   const selectedWorkerInputs = selectedId && workerInputPipelineId === (monitorChatPipeline?.id ?? state.activePipelineId) ? workerInputs[selectedId] ?? [] : [];
-  const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
-  const leaderPool = selectedNode?.leaderPool ?? [];
-  const workerPool = selectedNode?.workerPool ?? [];
   return (
     <div className={s.studio}>
       <header className={s.header}>
@@ -1202,151 +1174,9 @@ export function PipelineStudio() {
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
             {tab === "pipeline" ? <>
-              {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
-                <span className={s.eyebrow}>{selectedNode.type === "delegated" ? "MODEL" : selectedNode.type.toUpperCase()} BLOCK</span>
-                <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>
-                {(selectedNode.type === "model" || selectedNode.type === "delegated") && <Field label="Mode" hint={selectedNode.type === "delegated" ? "Legacy Team blocks cannot run. Convert this block to Orchestrator and connect Worker blocks." : "Orchestrators assign tasks to directly connected Worker blocks. Workers run in parallel; an Assembler combines their results."}><select value={selectedNode.type === "delegated" ? "legacy" : selectedNode.modelMode ?? "single"} onChange={(e) => { if (e.target.value !== "legacy") setModelMode(e.target.value as "single" | "orchestrator" | "worker" | "assembler"); }}>{selectedNode.type === "delegated" && <option value="legacy">Legacy Team (cannot run)</option>}<option value="single">Single model</option><option value="orchestrator">Orchestrator</option><option value="worker">Worker</option><option value="assembler">Assembler</option></select></Field>}
-                {(selectedNode.type === "model" || selectedNode.type === "agent" || selectedNode.type === "delegated" || (selectedNode.type === "custom" && selectedCustomBlock?.action.kind === "model")) && <Field label="Reasoning effort" hint={selectedNode.type === "delegated" ? "Applies to all team calls. Support varies by model; reasoning uses output tokens and can increase cost." : "Support varies by model and provider. Reasoning uses output tokens and can increase cost."}>
-                  <select value={selectedNode.effort ?? ""} onChange={(e) => updateNode({ effort: (e.target.value || undefined) as PipelineNode["effort"] })}>
-                    <option value="">Provider default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Xhigh</option><option value="max">Max</option>
-                  </select>
-                </Field>}
-                {selectedNode.type === "agent" && <>
-                  <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
-                  <Field label="Instructions" hint="Optional. The block's input is always sent as the user message; the chosen model then decides which tools to call, if any."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task the agent should work on..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  <Field label="Max model calls in block" hint={`The step budget for the whole block (1-${LIMITS.agentMaxSteps}). The final answer is itself one call, so tool use gets at most one less. Exceeding it fails the run with an explicit error.`}><input type="number" min={1} max={LIMITS.agentMaxSteps} value={selectedNode.maxSteps ?? DEFAULT_AGENT_STEPS} onChange={(e) => updateNode({ maxSteps: Math.max(1, Math.min(LIMITS.agentMaxSteps, Math.floor(Number(e.target.value)) || 1)) })} /></Field>
-                </>}
-                {selectedNode.type === "model" && <>
-                  <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
-                  <Field label="Instructions" hint={selectedNode.modelMode === "orchestrator" ? `Connect Worker blocks directly to this block. Connected workers: ${state.graph.edges.filter((edge) => edge.from === selectedNode.id && state.graph.nodes.some((n) => n.id === edge.to && n.type === "model" && n.modelMode === "worker")).length}.` : selectedNode.modelMode === "worker" ? "Receives the assigned task and original input from its Orchestrator." : selectedNode.modelMode === "assembler" ? "Receives the joined worker results and combines them into a complete answer." : "Previous block output is always sent as the user message."}><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  {selectedNode.modelMode === "orchestrator" && <div className={s.delegationSection}><span className={s.delegationTitle}>Connected workers</span>{state.graph.edges.filter((edge) => edge.from === selectedNode.id).map((edge) => state.graph.nodes.find((n) => n.id === edge.to)).filter((n): n is PipelineNode => !!n && n.type === "model" && n.modelMode === "worker").map((worker) => <small key={worker.id}>{worker.label || "Worker"} · {state.models.find((model) => model.id === worker.modelId)?.name ?? "Model unavailable"}</small>)}</div>}
-                </>}
-                {selectedNode.type === "delegated" && <>
-                  <Field label="Instructions" hint="Optional instructions for the leader and workers."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Leader</span>
-                    <small>Plans worker roles and synthesizes their reports. Auto ranks your candidate list purely by token cost.</small>
-                    <Field label="Leader mode"><select value={selectedNode.leaderAuto ?? "specific"} onChange={(e) => {
-                      const value = e.target.value;
-                      if (value === "specific") updateDelegated({ modelId: selectedNode.modelId ?? state.models[0]?.id ?? "" }, ["leaderAuto"]);
-                      else updateDelegated({ leaderAuto: value as DelegationAuto, ...(leaderPool.length ? {} : { leaderPool: state.models.map((model) => model.id) }) }, ["modelId"]);
-                    }}>
-                      <option value="specific">Specific model</option>
-                      <option value="cheap">Auto · cheapest</option>
-                      <option value="value">Auto · cost effective</option>
-                      <option value="performance">Auto · strongest</option>
-                    </select></Field>
-                    {selectedNode.leaderAuto === undefined
-                      ? <Field label="Leader model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateDelegated({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name} · {formatTokenCost(m)}</option>)}</select></Field>
-                      : <>
-                        <details className={s.poolMenu}>
-                          <summary>Choose the leader model list · {leaderPool.length} selected</summary>
-                          <div className={s.poolList}>{state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                            <input type="checkbox" checked={leaderPool.includes(model.id)} onChange={(e) => updateDelegated({ leaderPool: e.target.checked ? [...leaderPool, model.id] : leaderPool.filter((id) => id !== model.id) })} />
-                            <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                          </label>)}
-                            {state.models.length === 0 && <p>No models are configured yet.</p>}
-                          </div>
-                        </details>
-                        <p className={s.resolvedNote}>Auto uses the <strong>{AUTO_STRATEGY_LABELS[selectedNode.leaderAuto]}</strong> candidate: {selectedDelegation?.leader?.name ?? "no usable candidates"}</p>
-                      </>}
-                  </div>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Workers</span>
-                    <small>AI-created workers run in parallel. Auto picks one model for every worker from your candidate list.</small>
-                    <Field label="Worker mode"><select value={selectedNode.workerAuto ?? "specific"} onChange={(e) => {
-                      const value = e.target.value;
-                      if (value === "specific") updateDelegated({ workerModelIds: selectedNode.workerModelIds?.length ? selectedNode.workerModelIds : state.models.map((model) => model.id) }, ["workerAuto"]);
-                      else updateDelegated({ workerAuto: value as DelegationAuto, ...(workerPool.length ? {} : { workerPool: state.models.map((model) => model.id) }) }, ["workerModelIds"]);
-                    }}>
-                      <option value="specific">Specific models</option>
-                      <option value="cheap">Auto · cheapest</option>
-                      <option value="value">Auto · cost effective</option>
-                      <option value="performance">Auto · strongest</option>
-                    </select></Field>
-                    {selectedNode.workerAuto === undefined
-                      ? <div className={s.workerModelChooser}>
-                        <span className={s.workerModelTitle}>Allowed worker models</span>
-                        <small>The coordinator assigns each generated worker to one of these models.</small>
-                        {state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                          <input type="checkbox" checked={(selectedNode.workerModelIds ?? []).includes(model.id)} onChange={(e) => {
-                            const selected = (selectedNode.workerModelIds ?? []).filter((id) => state.models.some((item) => item.id === id));
-                            updateDelegated({ workerModelIds: e.target.checked ? [...selected, model.id] : selected.filter((id) => id !== model.id) });
-                          }} />
-                          <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                        </label>)}
-                        {state.models.length === 0 && <><p>No models are configured yet.</p><button type="button" className={s.ghostButton} onClick={() => setModelEditor("new")}>+ Add a model</button></>}
-                      </div>
-                      : <>
-                        <details className={s.poolMenu}>
-                          <summary>Choose the worker model list · {workerPool.length} selected</summary>
-                          <div className={s.poolList}>{state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                            <input type="checkbox" checked={workerPool.includes(model.id)} onChange={(e) => updateDelegated({ workerPool: e.target.checked ? [...workerPool, model.id] : workerPool.filter((id) => id !== model.id) })} />
-                            <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                          </label>)}
-                            {state.models.length === 0 && <p>No models are configured yet.</p>}
-                          </div>
-                        </details>
-                        <p className={s.resolvedNote}>Auto uses the <strong>{AUTO_STRATEGY_LABELS[selectedNode.workerAuto]}</strong> candidate: {selectedDelegation?.workers[0]?.name ?? "no usable candidates"}</p>
-                      </>}
-                  </div>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Validator</span>
-                    <small>Reviews and corrects the coordinator&apos;s complete draft. This is static model review; code is not executed.</small>
-                    <Field label="Validator model"><select value={selectedNode.validatorModelId ?? ""} onChange={(e) => updateDelegated({ validatorModelId: e.target.value || undefined })}>
-                      <option value="">Use leader model{selectedDelegation?.leader ? ` · ${selectedDelegation.leader.name}` : ""}</option>
-                      {state.models.map((m) => <option key={m.id} value={m.id}>{m.name} · {formatTokenCost(m)}</option>)}
-                    </select></Field>
-                  </div>
-                  <Field label="Worker cap" hint={`Ceiling only. The leader chooses the exact count from 1 to ${selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS}; the hard limit is ${LIMITS.delegatedWorkers}.`}><input type="number" min={1} max={LIMITS.delegatedWorkers} value={selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS} onChange={(e) => updateNode({ maxWorkers: Math.max(1, Math.min(LIMITS.delegatedWorkers, Number(e.target.value) || 1)) })} /></Field>
-                  <p className={s.delegationNote}>The leader plans parallel work and assembles a draft for the validator. Worker output requests share an 8,192-token budget; coordinator and validator requests are capped at 8,192 tokens each. Validation is text-only and cannot run code. Auto modes rank models by token cost. Each run uses one planning call, one per worker, one synthesis call, and one validator call; planning may retry once.</p>
-                </>}
-                {selectedNode.type === "condition" && <>
-                  <Field label="Comparison"><select value={selectedNode.condition ?? "contains"} onChange={(e) => updateNode({ condition: e.target.value as PipelineNode["condition"] })}><option value="contains">Contains</option><option value="not-contains">Does not contain</option><option value="equals">Equals</option></select></Field>
-                  <Field label="Literal text" hint="Case-sensitive. Matching output takes pass; otherwise fail. No invented confidence scores."><input value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
-                </>}
-                {selectedNode.type === "check" && (() => {
-                  const operator = selectedNode.checkOperator ?? "contains";
-                  const variableTarget = operator === "var-equal" || operator === "var-gt" || operator === "var-lt";
-                  return <>
-                    <Field label="Test" hint="Runs against the previous block's output. The fail edge re-runs an earlier block until the test passes or this block's retry budget is spent.">
-                      <select value={operator} onChange={(e) => updateNode({ checkOperator: e.target.value as PipelineNode["checkOperator"] })}>
-                        {Object.entries(CHECK_OPERATOR_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                      </select>
-                    </Field>
-                    {operator !== "non-empty" && <Field label={checkTargetLabel(operator)} hint={variableTarget
-                      ? "Name of an existing variable; the comparison is variable against the incoming output."
-                      : "Case-sensitive. Matching output takes pass; otherwise fail."}><input value={selectedNode.value ?? ""} maxLength={variableTarget ? 64 : 2048} onChange={(e) => updateNode({ value: e.target.value })} /></Field>}
-                    <Field label="Max retries on fail" hint={`Optional per-block retry budget for the fail edge, instead of the workspace default (${state.maxCheckRetries}). Leave blank to use the Settings value.`}>
-                      <input type="number" min={1} max={LIMITS.checkRetries} value={selectedNode.checkRetries ?? ""} placeholder={`Settings default (${state.maxCheckRetries})`}
-                        onChange={(e) => {
-                          const text = e.target.value;
-                          updateNode({ checkRetries: text === "" ? undefined : Math.max(1, Math.min(LIMITS.checkRetries, Number(text) || 1)) });
-                        }} />
-                    </Field>
-                    {operator === "non-empty" && <p className={s.sidebarHint}>Non-empty passes when the previous output is not blank.</p>}
-                  </>;
-                })()}
-                {selectedNode.type === "variable" && <>
-                  <Field label="Variable name" hint="Use letters, numbers, and underscores. Start with a letter or underscore."><input value={selectedNode.variable ?? ""} maxLength={64} onChange={(e) => updateNode({ variable: e.target.value })} /></Field>
-                  <Field label="Value template"><textarea rows={4} value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
-                </>}
-                {selectedNode.type === "output" && <Field label="Output template (optional)" hint="Leave empty to return the previous value."><textarea rows={4} value={selectedNode.prompt ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => {
-                  const nodes = state.graph.nodes.map((n) => { if (n.id !== selectedNode.id) return n; const next = { ...n }; if (e.target.value) next.prompt = e.target.value; else delete next.prompt; return next; }); changeGraph({ ...state.graph, nodes });
-                }} /></Field>}
-                {selectedNode.type === "custom" && (selectedCustomBlock
-                  ? <div className={s.customInspector}>
-                    <span className={s.customType}>{customBlockKind(selectedCustomBlock)}</span>
-                    <strong>{selectedCustomBlock.name}</strong>
-                    <p>{customBlockSummary(selectedCustomBlock, state.models)}</p>
-                    {selectedCustomBlock.action.kind === "model" && <><span className={s.customInstructionLabel}>Model instructions</span><pre>{selectedCustomBlock.action.prompt || "No additional instructions."}</pre><small>Conversation system instructions are prepended only for chat runs.</small></>}
-                    <button type="button" className={s.ghostButton} onClick={() => setCustomBlockEditor(selectedCustomBlock.id)}>Edit custom block</button>
-                  </div>
-                  : <p className={s.emptyNote}>This custom block definition is missing. Restore it in the Custom blocks library before running the pipeline.</p>)}
-                {selectedNode.type === "start" && <p className={s.emptyNote}>The pipeline input enters here. Connect this block to a model or another block to begin.</p>}
-                {["model", "agent", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>. Blocks with saved output names store their output in those variables automatically.</p>}
-                <button className={s.dangerButton} onClick={() => { changeGraph({ nodes: state.graph.nodes.filter((n) => n.id !== selectedId), edges: state.graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId) }); setSelectedId(null); }}>Delete block</button>
-              </fieldset> : <fieldset disabled={!!busy} className={s.fieldset} aria-label="Pipeline details">
+              {selectedNode ? <BlockInspector node={selectedNode} customBlock={selectedCustomBlock} graph={state.graph} models={state.models} maxCheckRetries={state.maxCheckRetries}
+                busy={!!busy} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)} onAddModel={() => setModelEditor("new")} onEditCustomBlock={setCustomBlockEditor} />
+               : <fieldset disabled={!!busy} className={s.fieldset} aria-label="Pipeline details">
                 <span className={s.eyebrow}>PIPELINE DETAILS</span>
                 <Field label="Description" hint="One or two sentences on what this pipeline does and when to use it. Agents read this to choose a pipeline, and search uses it.">
                   <textarea rows={3} maxLength={PIPELINE_TEXT_LIMITS.description} placeholder="e.g. Turns a topic or outline into a 10-slide presentation (PPTX)." value={activePipeline?.description ?? ""} onChange={(e) => updatePipelineDetails({ description: e.target.value })} />
