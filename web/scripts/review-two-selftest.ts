@@ -18,6 +18,8 @@ import { parseCustomEndpoint } from "../lib/pipeline/endpoint";
 import { runAgentLoop } from "../lib/pipeline/agent";
 import { LIMITS } from "../lib/pipeline/limits";
 import { splitMathText } from "../components/pipeline/math-split";
+import { zipUncompressedSize } from "../components/pipeline/zip-size";
+import { Document, Packer, Paragraph } from "docx";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile } from "../components/pipeline/pipeline-file";
 import { applyWorkspaceBackup, createWorkspaceBackup, readWorkspaceBackup } from "../components/pipeline/workspace-backup";
 import { initialState } from "../components/pipeline/studio-state";
@@ -276,5 +278,21 @@ export function registerReviewTwoTests(test: Test) {
     assert.equal(costLimitSupported(file([{ inputCostPerMillion: 1, outputCostPerMillion: 2 }])), true);
     assert.equal(costLimitSupported(file([{ baseUrl: "https://openrouter.ai/api/v1" }])), true, "OpenRouter reports cost");
     assert.equal(costLimitSupported(file([{ baseUrl: "https://openrouter.ai/api/v1" }, {}])), false, "every model must qualify");
+  });
+
+  test("review 2 follow-up: the run webhook URL stays out of workspace backups", () => {
+    const state = { ...initialState(), runSettings: { ...initialState().runSettings, webhookUrl: "https://ntfy.sh/secret-topic-123" } };
+    const text = createWorkspaceBackup(state, []);
+    assert.equal(text.includes("secret-topic-123"), false);
+  });
+
+  test("review 2 follow-up: a .docx is measured from its ZIP directory before it is unzipped", async () => {
+    const document = new Document({ sections: [{ children: [new Paragraph("x".repeat(200_000))] }] });
+    const bytes = new Uint8Array(await Packer.toBuffer(document));
+    const size = zipUncompressedSize(bytes);
+    assert.ok(size !== undefined && size > 200_000, `declared size ${size}`);
+    assert.ok(bytes.length < size!, "the archive is smaller than what it unpacks to");
+    assert.equal(zipUncompressedSize(new TextEncoder().encode("not a zip at all")), undefined);
+    assert.equal(zipUncompressedSize(bytes.slice(0, bytes.length - 30)), undefined, "a truncated directory is refused");
   });
 }

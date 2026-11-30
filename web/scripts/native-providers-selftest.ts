@@ -523,6 +523,7 @@ export function registerNativeProviderTests(test: Test): void {
     assert.deepEqual(resolveModelKey(gateway, listed), { key: "model-placeholder", variable: "WHITTLE_KEY_C" });
     assert.equal(genericKeysAllowed("https://api.anthropic.com.llm-gateway.example", listed), true);
     assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "https://api.anthropic.com.llm-gateway.example" }, {}), []);
-    assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "http://127.0.0.1:8080/anthropic" }, {}), ["WHITTLE_KEY_C", "WHITTLE_API_KEY"]);
+    assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "http://127.0.0.1:8080/anthropic" }, {}), [], "this machine only with WHITTLE_KEY_HOSTS=localhost");
+    assert.deepEqual(modelKeyVars({ id: "c", baseUrl: "http://127.0.0.1:8080/anthropic" }, { WHITTLE_KEY_HOSTS: "localhost" }), ["WHITTLE_KEY_C", "WHITTLE_API_KEY"]);
   });
 }

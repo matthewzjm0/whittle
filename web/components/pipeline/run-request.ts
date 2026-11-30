@@ -60,7 +60,8 @@ export function backgroundRunBody(state: StudioState, payload: PipelineRunPayloa
     graph: payload.graph, models: state.models, customBlocks: payload.customBlocks, input: payload.input, maxOutputTokens: payload.maxOutputTokens,
     maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs, budget: runBudgetFromSettings(settings),
     pipelineName: meta.pipeline.name.slice(0, 128), pipelineId: meta.pipeline.id.slice(0, 128), conversationId: meta.conversationId.slice(0, 128),
-    runId: meta.runId, ...(settings.webhookUrl ? { webhookUrl: settings.webhookUrl } : {}),
+    runId: meta.runId, // Only a complete https URL is sent (the same rule as when settings are loaded), so a half-typed one never fails a run.
+    ...(settings.webhookUrl && /^https:\/\/\S+$/i.test(settings.webhookUrl) ? { webhookUrl: settings.webhookUrl } : {}),
     ...webResearchField(state),
   };
 }

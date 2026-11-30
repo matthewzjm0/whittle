@@ -39,6 +39,9 @@ export function summarize(state: StudioState, exportedAt?: string): BackupSummar
  */
 export function createWorkspaceBackup(state: StudioState, secrets: readonly string[], now = new Date()): string {
   const workspace = JSON.parse(serializeState(state, false)) as Record<string, unknown>;
+  // A webhook URL often carries a token (ntfy topics, chat webhooks): like keys, it stays in this browser only.
+  const runSettings = workspace.runSettings as Record<string, unknown> | undefined;
+  if (runSettings) delete runSettings.webhookUrl;
   const text = JSON.stringify({ format: WORKSPACE_BACKUP_FORMAT, version: WORKSPACE_BACKUP_VERSION, exportedAt: now.toISOString(), workspace }, null, 2);
   try { checkSecrets([text], secrets, { patterns: false }); }
   catch (error) {

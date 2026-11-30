@@ -176,7 +176,7 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
         <LimitInput value={state.runSettings.maxDurationMinutes} disabled={busy}
           parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxDurationMinutes, true)} onCommit={(maxDurationMinutes) => updateRunSettings({ maxDurationMinutes })} />
       </Field>
-      <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser.">
+      <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser, never in backups.">
         <input type="url" inputMode="url" placeholder="https://..." maxLength={2048} value={state.runSettings.webhookUrl ?? ""} disabled={busy}
           onChange={(event) => updateRunSettings({ webhookUrl: event.target.value.trim() || undefined })} />
       </Field>

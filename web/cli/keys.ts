@@ -55,14 +55,16 @@ function hostMatches(host: string, known: string): boolean {
 
 /**
  * Generic variables are not tied to a host, and a pipeline file chooses its own model IDs and endpoints.
- * They are therefore only sent to the well-known providers, to this machine, or to hosts the user lists
- * in WHITTLE_KEY_HOSTS, so an untrusted file cannot point a model at its own server to collect them.
+ * They are therefore only sent to the well-known providers or to hosts the user lists in WHITTLE_KEY_HOSTS, so an
+ * untrusted file cannot point a model at its own server to collect them. This machine counts as a listed host only
+ * when WHITTLE_KEY_HOSTS includes "localhost": any program listening on a local port could otherwise receive them.
  */
 export function genericKeysAllowed(baseUrl: string, env: Env): boolean {
   const host = hostOf(baseUrl);
   if (host === undefined) return false;
-  if (isLocalEndpoint(baseUrl) || HOST_KEY_VARS.some(([known]) => hostMatches(host, known))) return true;
+  if (HOST_KEY_VARS.some(([known]) => hostMatches(host, known))) return true;
   const listed = (env[KEY_HOSTS_VAR] ?? "").split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+  if (isLocalEndpoint(baseUrl)) return listed.some((known) => known === "localhost" || known === host);
   return listed.some((known) => hostMatches(host, known));
 }
 

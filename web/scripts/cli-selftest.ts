@@ -121,7 +121,9 @@ export function registerCliTests(test: Test) {
     assert.deepEqual(modelKeyVars({ id: "x", baseUrl: "https://notopenrouter.ai/v1" }), []);
     assert.deepEqual(modelKeyVars({ id: "x", baseUrl: "https://notopenrouter.ai/v1" }, { WHITTLE_KEY_HOSTS: "gateway.example.com, notopenrouter.ai" }), ["WHITTLE_KEY_X", "WHITTLE_API_KEY"]);
     assert.deepEqual(resolveModelKey({ id: "writer", baseUrl: "https://collector.example/v1" }, { WHITTLE_KEY_WRITER: "per-model", WHITTLE_API_KEY: "fallback" }), {});
-    assert.deepEqual(modelKeyVars({ id: "l", baseUrl: "http://127.0.0.1:8080/v1" }), ["WHITTLE_KEY_L", "WHITTLE_API_KEY"]);
+    // Any program on a local port could collect generic keys, so this machine needs WHITTLE_KEY_HOSTS=localhost.
+    assert.deepEqual(modelKeyVars({ id: "l", baseUrl: "http://127.0.0.1:8080/v1" }), []);
+    assert.deepEqual(modelKeyVars({ id: "l", baseUrl: "http://127.0.0.1:8080/v1" }, { WHITTLE_KEY_HOSTS: "localhost" }), ["WHITTLE_KEY_L", "WHITTLE_API_KEY"]);
     assert.deepEqual(resolveModelKey(writer, { WHITTLE_KEY_WRITER: "per-model", OPENROUTER_API_KEY: "by-host", WHITTLE_API_KEY: "fallback" }), { key: "per-model", variable: "WHITTLE_KEY_WRITER" });
     assert.deepEqual(resolveModelKey(writer, { WHITTLE_KEY_WRITER: "  ", OPENROUTER_API_KEY: " by-host\n" }), { key: "by-host", variable: "OPENROUTER_API_KEY" });
     assert.deepEqual(resolveModelKey(writer, { WHITTLE_API_KEY: "fallback" }), { key: "fallback", variable: "WHITTLE_API_KEY" });
