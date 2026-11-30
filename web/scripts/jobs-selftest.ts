@@ -80,6 +80,7 @@ export function registerJobsTests(test: (name: string, run: () => void | Promise
     await runs.settled(started.id);
     const run = runs.get(started.id)!.run;
     assert.equal(run.status, "stopped");
+    assert.equal(run.stoppedBy, "user");
     assert.match(run.error ?? "", /Stopped by user/);
     assert.equal(runs.stop(started.id), false);
   });
@@ -91,6 +92,7 @@ export function registerJobsTests(test: (name: string, run: () => void | Promise
     const run = runs.get(started.id)!.run;
     assert.equal(run.status, "failed");
     assert.match(run.error ?? "", /model-call limit/);
+    assert.equal(run.stoppedBy, "budget");
     assert.equal(run.spend.modelCalls, 1);
   });
 

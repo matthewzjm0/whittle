@@ -35,6 +35,8 @@ export type RunSummary = {
   budget: RunBudget;
   spend: BudgetSpend;
   output?: string;
+  /** Why a run ended early: a budget cap (cost, model calls, time) or the user. */
+  stoppedBy?: "budget" | "user";
   /** Set in lists when output was cut to a preview. */
   outputTruncated?: boolean;
   error?: string;
@@ -316,6 +318,8 @@ export class RunManager {
         } else if (final.type === "error") {
           record.status = stopSignal.aborted && !stopped ? "stopped" : "failed";
           record.error = stopSignal.aborted && !stopped ? "Stopped by user. No further pipeline steps ran." : final.error;
+          if (stopped) record.stoppedBy = "budget";
+          else if (stopSignal.aborted) record.stoppedBy = "user";
         }
         this.schedule(record.id);
       }
@@ -326,6 +330,8 @@ export class RunManager {
     } catch (error) {
       record.status = stopSignal.aborted ? "stopped" : "failed";
       record.error = safeError(budget.stopReason() ?? error).message;
+      if (budget.stopReason()) record.stoppedBy = "budget";
+      else if (stopSignal.aborted) record.stoppedBy = "user";
     } finally {
       budget.dispose();
       record.spend = budget.spent();

@@ -7,7 +7,7 @@ import { BUDGET_LIMITS } from "../../lib/pipeline/budget";
 import type { RunBudget } from "../../lib/pipeline/budget";
 import { RunManager, validateRunId, validateRunStart } from "../../lib/pipeline/jobs";
 import type { RunEvent, RunSummary } from "../../lib/pipeline/jobs";
-import { LIMITS, PipelineError, safeError } from "../../lib/pipeline/limits";
+import { LIMITS, safeError } from "../../lib/pipeline/limits";
 import type { AgentTools, Complete, CustomHttp } from "../../lib/pipeline/types";
 import { durationBudget, UsageError } from "../args";
 import { defaultOutputTokens, parsePipelineText, SetupError, validatePipeline } from "../engine";
@@ -96,8 +96,6 @@ function clip(text: string | undefined, max: number): string | undefined {
   return `${text.slice(0, max)}\n... [truncated ${text.length - max} characters]`;
 }
 
-const BUDGET_STOPS = (["budgetCost", "budgetUnknownCost", "budgetCalls", "budgetTime"] as const)
-  .map((code) => new PipelineError(code).message.replace(/\.$/, ""));
 
 export function createMcpHandlers(context: McpContext) {
   const now = context.now ?? Date.now;
@@ -225,7 +223,7 @@ export function createMcpHandlers(context: McpContext) {
   const labelsByRun = new Map<string, Map<string, string>>();
 
   function view(run: RunSummary, events: RunEvent[]) {
-    const budgetStop = run.status === "failed" && !!run.error && BUDGET_STOPS.some((message) => run.error!.startsWith(message));
+    const budgetStop = run.stoppedBy === "budget";
     const status = budgetStop ? "stopped" : run.status === "interrupted" ? "failed" : run.status;
     return {
       run_id: run.id,

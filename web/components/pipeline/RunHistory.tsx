@@ -124,7 +124,7 @@ export function RunHistory({ onOpenConversation, hasConversation }: {
         const elapsed = run.status === "running" ? run.spend.elapsedMs : (run.finishedAt ?? run.updatedAt) - run.createdAt;
         return <li key={run.id} className={`${s.run} ${s[run.status]}`}>
           <button type="button" className={s.summary} aria-expanded={open} onClick={() => void expand(run)}>
-            <span className={s.badge}>{STATUS_LABEL[run.status]}</span>
+            <span className={s.badge}>{run.stoppedBy === "budget" ? "Limit reached" : STATUS_LABEL[run.status]}</span>
             <span className={s.title}><strong>{run.pipelineName}</strong><small>{run.inputPreview.replace(/\s+/g, " ").slice(0, 140) || "No input"}</small></span>
             <span className={s.meta}><span>{formatWhen(run.createdAt)}</span><span>{formatRunDuration(elapsed)}</span><span>{formatCost(run)}</span></span>
           </button>
