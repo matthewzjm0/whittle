@@ -4,11 +4,14 @@ import type { CustomBlockDefinition, StudioModel } from "../lib/pipeline/types";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
-/** Hosts with a well-known key variable. Matching is on the exact hostname or a subdomain of it. */
+/** Hosts with well-known key variables (a host may list several, consulted in order). Matching is on the exact hostname or a subdomain of it. */
 export const HOST_KEY_VARS: ReadonlyArray<readonly [host: string, variable: string]> = [
   ["openrouter.ai", "OPENROUTER_API_KEY"],
   ["api.openai.com", "OPENAI_API_KEY"],
   ["api.deepseek.com", "DEEPSEEK_API_KEY"],
+  ["api.anthropic.com", "ANTHROPIC_API_KEY"],
+  ["generativelanguage.googleapis.com", "GEMINI_API_KEY"],
+  ["generativelanguage.googleapis.com", "GOOGLE_API_KEY"],
 ];
 export const FALLBACK_KEY_VAR = "WHITTLE_API_KEY";
 /** Comma-separated extra hostnames that may receive the generic variables (WHITTLE_KEY_<ID>, WHITTLE_API_KEY). */
@@ -59,9 +62,9 @@ export function genericKeysAllowed(baseUrl: string, env: Env): boolean {
 /** The variables consulted for a model, in priority order. */
 export function modelKeyVars(model: Pick<StudioModel, "id" | "baseUrl">, env: Env = {}): string[] {
   const host = hostOf(model.baseUrl);
-  const hostVar = host === undefined ? undefined : HOST_KEY_VARS.find(([known]) => hostMatches(host, known))?.[1];
+  const hostVars = host === undefined ? [] : HOST_KEY_VARS.filter(([known]) => hostMatches(host, known)).map(([, variable]) => variable);
   const generic = genericKeysAllowed(model.baseUrl, env);
-  return [...(generic ? [modelKeyVar(model.id)] : []), ...(hostVar ? [hostVar] : []), ...(generic ? [FALLBACK_KEY_VAR] : [])];
+  return [...(generic ? [modelKeyVar(model.id)] : []), ...hostVars, ...(generic ? [FALLBACK_KEY_VAR] : [])];
 }
 
 export type KeyLookup = { key?: string; variable?: string; invalid?: string };

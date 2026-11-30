@@ -1,5 +1,8 @@
 import type { CheckOperator } from "./check";
 
+/** Wire format a model endpoint speaks. Absent means "openai" (OpenAI-compatible chat completions). */
+export type ModelApi = "openai" | "anthropic" | "gemini";
+
 export interface StudioModel {
   id: string;
   name: string;
@@ -7,6 +10,7 @@ export interface StudioModel {
   baseUrl: string;
   contextWindow: number;
   apiKey?: string;
+  api?: ModelApi;
   outputTokenField?: "max_tokens" | "max_completion_tokens";
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
@@ -18,6 +22,7 @@ export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export interface ModelConnection {
   baseUrl: string;
   apiKey?: string;
+  api?: ModelApi;
 }
 
 export interface ModelChoice {

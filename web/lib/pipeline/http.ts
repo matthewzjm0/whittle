@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Complete, CustomHttp, ModelChoice, ModelConnection } from "./types";
-import { completeOpenAI, createComplete, discoverOpenAIModels, executeCustomHttp } from "./provider";
+import { completeOpenAI, createComplete, discoverModels, executeCustomHttp } from "./provider";
 import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
 import { createWorkspaceTools } from "./tools";
 import { runPipeline } from "./runner";
@@ -133,7 +133,7 @@ async function readBody(request: Request): Promise<unknown> {
 export async function handlePipelineRequest(
   request: Request,
   complete: Complete = completeOpenAI,
-  discover: (connection: ModelConnection, signal: AbortSignal) => Promise<ModelChoice[]> = discoverOpenAIModels,
+  discover: (connection: ModelConnection, signal: AbortSignal) => Promise<ModelChoice[]> = discoverModels,
   customHttp: CustomHttp = executeCustomHttp,
   runs: () => RunManager = runManager,
 ): Promise<Response> {

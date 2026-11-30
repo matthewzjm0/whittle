@@ -6,6 +6,11 @@ import type { Complete, CompletionResult, CustomHttp, CustomHttpRequest, Message
 import { isLoopbackAddress, isPublicAddress, parseCustomEndpoint, parseEndpoint } from "./endpoint";
 import { checkAbort, LIMITS, PipelineError, safeError } from "./limits";
 import { renderTemplate } from "./runner";
+import {
+  anthropicHeaders, anthropicPath, anthropicPayload, geminiGeneratePath, geminiHeaders, geminiModelsPath, geminiPayload,
+  parseAnthropicModels, parseAnthropicResponse, parseGeminiModels, parseGeminiResponse, SignatureCache,
+} from "./provider-native";
+import type { NativeResult } from "./provider-native";
 import { assertContext, isReasoningEffort, isReservedHeaderName, validateCompletion, validateCustomBlocks, validateModelConnection, validateModels, validateToolSpecs } from "./validation";
 
 type Address = { address: string; family: number };
@@ -96,6 +101,118 @@ function parseWireToolCalls(raw: unknown): ToolCall[] | undefined {
   });
 }
 
+/**
+ * Shared JSON transport for the native adapters: DNS-pinned connection, no redirects, timeout,
+ * cancellation, response size cap, identity encoding, and sanitized errors (bodies are only
+ * classified into fixed slugs, never echoed). Credentials go in headers only.
+ */
+async function requestJson(params: {
+  url: URL; path: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string;
+  signal: AbortSignal; resolve?: Resolver; timeoutMs?: number;
+}): Promise<unknown> {
+  const { url, path, method, payload, signal } = params;
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  const timeoutMs = Math.min(LIMITS.providerTimeoutMaxMs, Math.max(1, params.timeoutMs ?? LIMITS.providerTimeoutMs));
+  const controller = new AbortController();
+  let timedOut = false;
+  const onAbort = () => controller.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  let rejectAbort: (() => void) | undefined;
+  try {
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAbort = () => reject(new PipelineError(timedOut ? "timeout" : "cancelled"));
+      controller.signal.addEventListener("abort", rejectAbort, { once: true });
+    });
+    const operation = async (): Promise<unknown> => {
+      const pinned = await resolveEndpoint(url, params.resolve);
+      checkAbort(controller.signal);
+      return new Promise<unknown>((resolve, reject) => {
+        const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
+        const headers: Record<string, string> = {
+          ...params.headers,
+          Host: url.host, Accept: "application/json", "Accept-Encoding": "identity",
+          ...(payload !== undefined ? { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(payload)) } : {}),
+        };
+        const request = transport({
+          hostname: pinned.address, family: pinned.family,
+          port: url.port || (url.protocol === "https:" ? 443 : 80),
+          path, method, headers, agent: false,
+          ...(url.protocol === "https:" && !isIP(hostname) ? { servername: hostname } : {}),
+          signal: controller.signal, maxHeaderSize: 16_384,
+        }, (response) => {
+          // Native HTTP never follows redirects.
+          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+            const status = response.statusCode ?? 0;
+            const parts: Buffer[] = [];
+            let read = 0;
+            response.on("data", (chunk: Buffer) => { read += chunk.length; if (read <= 4096) parts.push(chunk); });
+            response.on("aborted", () => reject(new PipelineError("provider", `HTTP ${status}`)));
+            response.on("error", () => reject(new PipelineError("provider", `HTTP ${status}`)));
+            response.on("end", () => reject(new PipelineError("provider", providerStatusDetail(status, Buffer.concat(parts).toString("utf8")))));
+            return;
+          }
+          const declaredSize = Number(response.headers["content-length"]);
+          if (declaredSize > LIMITS.providerBytes) { reject(new PipelineError("response", "oversized-response")); response.destroy(); return; }
+          if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity") {
+            reject(new PipelineError("response", "unsupported-encoding")); response.destroy(); return;
+          }
+          const chunks: Buffer[] = [];
+          let size = 0;
+          response.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > LIMITS.providerBytes) { reject(new PipelineError("response", "oversized-response")); response.destroy(); }
+            else chunks.push(chunk);
+          });
+          response.on("error", () => reject(new PipelineError("provider")));
+          response.on("aborted", () => reject(new PipelineError("provider")));
+          response.on("end", () => {
+            try { checkAbort(controller.signal); resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+            catch (error) { reject(error instanceof PipelineError ? error : new PipelineError("response", "invalid-json")); }
+          });
+        });
+        request.on("error", () => reject(new PipelineError("provider")));
+        request.end(payload);
+      });
+    };
+    const result = await Promise.race([operation(), aborted]);
+    checkAbort(signal);
+    return result;
+  } catch (error) {
+    if (signal.aborted) throw new PipelineError("cancelled");
+    if (timedOut) throw new PipelineError("timeout");
+    throw safeError(error);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+    if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
+  }
+}
+
+/** Parses a native reply and applies the same text, size and usage checks as the OpenAI adapter. */
+function parseNative(parse: () => NativeResult): CompletionResult {
+  try {
+    const result = parse();
+    if (!result.text.trim() && !result.toolCalls?.length) throw new PipelineError("response", "missing-text");
+    if (result.text.length > LIMITS.textChars) throw new PipelineError("response", "oversized-text");
+    const base = { text: result.text, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
+    let completion = validateCompletion(base);
+    if (result.usage) {
+      try { completion = validateCompletion({ ...base, usage: result.usage }); }
+      catch { /* Usage is optional; bad metadata must not discard a valid completion. */ }
+    }
+    return completion;
+  } catch (error) {
+    throw error instanceof PipelineError && error.code === "response" && error.detail ? error : new PipelineError("response", "invalid-completion");
+  }
+}
+
+/**
+ * Gemini thought signatures, kept in server memory only and shared by every adapter instance so a
+ * run whose adapter is rebuilt (for example with a custom timeout) can still send them back.
+ */
+const geminiSignatures = new SignatureCache();
+
 export function createComplete(options: {
   resolve?: Resolver;
   timeoutMs?: number;
@@ -114,6 +231,23 @@ export function createComplete(options: {
     const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
     if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) {
       throw new PipelineError("loopback");
+    }
+    if (model.api === "anthropic" || model.api === "gemini") {
+      const nativeTools = tools && tools.length ? tools : undefined;
+      if (model.api === "anthropic") {
+        const body = await requestJson({
+          url, path: anthropicPath(url.pathname, "messages"), method: "POST", headers: anthropicHeaders(model.apiKey),
+          payload: JSON.stringify(anthropicPayload(model.model, messages, maxOutputTokens, nativeTools)),
+          signal, resolve: options.resolve, timeoutMs,
+        });
+        return parseNative(() => parseAnthropicResponse(body, !!nativeTools));
+      }
+      const payload = JSON.stringify(geminiPayload(messages, maxOutputTokens, nativeTools, geminiSignatures));
+      const body = await requestJson({
+        url, path: geminiGeneratePath(url.pathname, model.model), method: "POST", headers: geminiHeaders(model.apiKey),
+        payload, signal, resolve: options.resolve, timeoutMs,
+      });
+      return parseNative(() => parseGeminiResponse(body, !!nativeTools, geminiSignatures, payload));
     }
     const path = url.pathname.replace(/\/+$/, "");
     const endpointPath = path.endsWith("/chat/completions") ? path : `${path}/chat/completions`;
@@ -350,6 +484,29 @@ export async function discoverOpenAIModels(
     signal.removeEventListener("abort", onAbort);
     if (rejectAbort) controller.signal.removeEventListener("abort", rejectAbort);
   }
+}
+
+/** Discover model IDs with the route native to the connection's API (OpenAI-compatible when absent). */
+export async function discoverModels(
+  connection: ModelConnection,
+  signal: AbortSignal,
+  options: { resolve?: Resolver; timeoutMs?: number; allowLoopback?: boolean } = {},
+): Promise<ModelChoice[]> {
+  if (connection.api !== "anthropic" && connection.api !== "gemini") return discoverOpenAIModels(connection, signal, options);
+  checkAbort(signal);
+  validateModelConnection(connection);
+  const url = parseEndpoint(connection.baseUrl);
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  const allowLoopback = options.allowLoopback ?? (process.env.PIPELINE_ALLOW_LOOPBACK === "true");
+  if ((hostname === "localhost" || isLoopbackAddress(hostname)) && !allowLoopback) throw new PipelineError("loopback");
+  const anthropic = connection.api === "anthropic";
+  const body = await requestJson({
+    url, method: "GET", signal, resolve: options.resolve, timeoutMs: options.timeoutMs,
+    path: anthropic ? `${anthropicPath(url.pathname, "models")}?limit=1000` : geminiModelsPath(url.pathname),
+    headers: anthropic ? anthropicHeaders(connection.apiKey) : geminiHeaders(connection.apiKey),
+  });
+  try { return anthropic ? parseAnthropicModels(body) : parseGeminiModels(body); }
+  catch { throw new PipelineError("response"); }
 }
 
 export const completeOpenAI: Complete = createComplete();
