@@ -15,6 +15,7 @@ import { defaultOutputTokens, parsePipelineText, SetupError, validatePipeline } 
 import type { ParsedPipelineFile, ValidationReport } from "../engine";
 import { applyKeys, type Env } from "../keys";
 import { createPipelineFile, createPipelineMarkdown, pipelineFileName } from "../../components/pipeline/pipeline-file";
+import { hasBrand, markBrand } from "../../lib/pipeline/brand";
 
 export const PIPELINE_SUFFIX = ".whittle.json";
 const MAX_LISTED = 200;
@@ -24,7 +25,11 @@ const EVENT_OUTPUT_CHARS = 500;
 const RESULT_OUTPUT_CHARS = 100_000;
 
 /** A safe message for the MCP client; anything else is reported generically. */
-export class McpToolError extends Error {}
+const MCP_TOOL_ERROR = Symbol.for("whittle.McpToolError");
+export class McpToolError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean { return hasBrand(value, MCP_TOOL_ERROR); }
+  constructor(message?: string) { super(message); this.name = "McpToolError"; markBrand(this, MCP_TOOL_ERROR); }
+}
 
 export type McpConfig = {
   /** Caps applied when the caller omits them, and ceilings the caller cannot raise (WHITTLE_MCP_MAX_*). */

@@ -75,13 +75,15 @@ export function Schedules({ onRunStarted }: { onRunStarted?: () => void }) {
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      const result = await call<{ schedules: ScheduleView[]; serverTimeZone: string }>({ mode: "schedule-list" });
+      const result = await call<{ schedules: ScheduleView[]; serverTimeZone: string; warning?: string }>({ mode: "schedule-list" });
       setItems(result.schedules);
       setZone(result.serverTimeZone);
+      setWarning(typeof result.warning === "string" ? result.warning : "");
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Schedules could not be loaded.");
@@ -135,6 +137,7 @@ export function Schedules({ onRunStarted }: { onRunStarted?: () => void }) {
       </div>
     </div>
     {error && <p className={s.error} role="alert">{error}</p>}
+    {warning && <p className={s.error} role="status">{warning}</p>}
     {draft && <form onSubmit={(event) => void submit(event)} aria-label={draft.id ? "Edit schedule" : "New schedule"} style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", fontSize: 12 }}>
       <label className={s.filter}>Name <input required value={draft.name} onChange={(event) => update({ name: event.target.value })} /></label>
       <label className={s.filter}>Pipeline

@@ -138,16 +138,18 @@ function isLoopbackHost(host: string): boolean {
 }
 
 /**
- * DNS-rebinding guard for local mode (no access token): a page on an attacker's domain can make its name
- * resolve to this machine, and then Origin and Host match. Only loopback names, IP literals, and hostnames the
- * operator lists in WHITTLE_ALLOWED_HOSTS (or the dev origin list) are accepted. With a token, the session
- * cookie (SameSite=Strict, unknown to other sites) or the Bearer token already blocks this.
+ * Local-mode guard (no access token). Local mode has no sign-in, and its API can start runs, schedules and library
+ * writes with the server's own keys, so it is meant for this machine only: `npm run dev` and `npm start` bind to
+ * 127.0.0.1, and only loopback names and hostnames the operator lists in WHITTLE_ALLOWED_HOSTS (or the dev origin
+ * list) are accepted. This also stops DNS rebinding, where a page on an attacker's domain makes its name resolve to
+ * this machine so that Origin and Host match. Other devices should use server mode (WHITTLE_ACCESS_TOKEN), where the
+ * session cookie (SameSite=Strict) or the Bearer token blocks both.
  */
 export function hostAllowed(authority: string, env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   if (env.WHITTLE_ACCESS_TOKEN?.trim()) return true;
   const host = hostname(authority);
   if (!host) return false;
-  if (isLoopbackHost(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return true;
+  if (isLoopbackHost(host)) return true;
   const listed = [env.WHITTLE_ALLOWED_HOSTS, env.PIPELINE_ALLOWED_DEV_ORIGINS].flatMap((value) => (value ?? "").split(","))
     .map((item) => hostname(item.trim())).filter(Boolean);
   return listed.includes(host);

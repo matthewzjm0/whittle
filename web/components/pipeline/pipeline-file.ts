@@ -6,6 +6,7 @@ import { FileExportError } from "./file-export/model";
 import { isValidSavedGraph, PIPELINE_TEXT_LIMITS } from "./studio-state";
 import { findShareCode, PipelinePackError, unpackPipeline } from "./pipeline-pack";
 import type { SavedPipeline } from "./studio-state";
+import { hasBrand, markBrand } from "../../lib/pipeline/brand";
 
 /**
  * Portable single-pipeline file. It carries the graph plus the model and custom block
@@ -27,7 +28,11 @@ export type PipelineFile = {
   customBlocks: PublicCustomBlock[];
 };
 
-export class PipelineFileError extends Error {}
+const PIPELINE_FILE_ERROR = Symbol.for("whittle.PipelineFileError");
+export class PipelineFileError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean { return hasBrand(value, PIPELINE_FILE_ERROR); }
+  constructor(message?: string) { super(message); this.name = "PipelineFileError"; markBrand(this, PIPELINE_FILE_ERROR); }
+}
 
 const NODE_KEYS: ReadonlyArray<keyof PipelineNode> = [
   "id", "type", "x", "y", "label", "modelId", "modelMode", "effort", "workerModelIds", "leaderAuto", "leaderPool",

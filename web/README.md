@@ -21,7 +21,7 @@ Production: `npm run build`, then `npm start`. Optional settings go in `.env.loc
 | --- | --- |
 | `npm run dev` | Development server with hot reload. |
 | `npm run build` | Production build. |
-| `npm start` | Serve the production build (port 3000; `npx next start -p 3140` for another port). |
+| `npm start` | Serve the production build on `127.0.0.1:3000` (`npm start -- -p 3140` for another port). Local mode listens on this machine only; to reach Whittle from other devices, use server mode (`WHITTLE_ACCESS_TOKEN`, see [docs/mini-pc.md](./docs/mini-pc.md)). |
 | `npm run typecheck` | TypeScript check, no emit. |
 | `npm run lint` | ESLint. |
 | `npm run pipeline:test` | Offline domain self-tests (runner, validation, providers against a loopback fixture, jobs, budgets, CLI, MCP, schedules). Compiles to `.pipeline-selftest/`. |
@@ -43,7 +43,7 @@ All are optional. The web server reads them at start; the CLI and MCP server rea
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `WHITTLE_ACCESS_TOKEN` | unset | Server mode. Protects every page, API and `/mcp`; browsers sign in at `/login`, agents send `Authorization: Bearer <token>`. Use 16+ random characters. Unset means local mode and the network MCP endpoint stays off. |
-| `WHITTLE_ALLOWED_HOSTS` | unset | Local mode: extra hostnames the app may be opened under (DNS-rebinding guard). Loopback names and IP addresses always work. Comma-separated. |
+| `WHITTLE_ALLOWED_HOSTS` | unset | Local mode: extra host names or addresses the app may be opened under. Only loopback names work otherwise (this also blocks DNS rebinding). Local mode has no sign-in, so for other devices use server mode instead. Comma-separated. |
 | `PIPELINE_ALLOWED_DEV_ORIGINS` | unset | Extra development origins for `next dev`. Comma-separated. |
 | `WHITTLE_PIPELINES_DIR` | `~/.whittle/pipelines` | Pipeline library agents see through MCP; **Publish to agents** saves here. |
 | `PIPELINE_RUNS_DIR` | `.pipeline-runs` | Background run history, one JSON file per run (no keys, but private content). |

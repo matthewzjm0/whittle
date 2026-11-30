@@ -11,6 +11,7 @@ import { runManager } from "../pipeline/http";
 import { runsDirectory } from "../pipeline/jobs";
 import type { RunStatus } from "../pipeline/jobs";
 import { LIMITS, safeError } from "../pipeline/limits";
+import { hasBrand, markBrand } from "../pipeline/brand";
 
 export type ScheduleSpec =
   | { kind: "daily"; time: string }
@@ -55,7 +56,11 @@ export const SCHEDULE_LIMITS = {
   maxTimerMs: 6 * 60 * 60_000,
 } as const;
 
-export class ScheduleError extends Error {}
+const SCHEDULE_ERROR = Symbol.for("whittle.ScheduleError");
+export class ScheduleError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean { return hasBrand(value, SCHEDULE_ERROR); }
+  constructor(message?: string) { super(message); this.name = "ScheduleError"; markBrand(this, SCHEDULE_ERROR); }
+}
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -246,6 +251,15 @@ export type SchedulerOptions = {
   defaultTimeZone?: string;
 };
 
+function validOutcome(value: unknown): value is ScheduleOutcome {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { at, outcome, reason, runId, ...rest } = value as Record<string, unknown>;
+  return Object.keys(rest).length === 0 && typeof at === "number" && Number.isFinite(at)
+    && (outcome === "started" || outcome === "skipped")
+    && (reason === undefined || (typeof reason === "string" && reason.length <= 500))
+    && (runId === undefined || (typeof runId === "string" && runId.length <= 64));
+}
+
 export class Scheduler {
   private schedules: Schedule[] = [];
   private loaded: Promise<void> | undefined;
@@ -253,6 +267,7 @@ export class Scheduler {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly now: () => number;
   private stopped = false;
+  private writeError: string | undefined;
 
   constructor(private readonly options: SchedulerOptions) {
     this.now = options.now ?? Date.now;
@@ -261,24 +276,48 @@ export class Scheduler {
   /** Loads the file once, applies the missed-run policy and arms the timer. */
   start(): Promise<void> {
     this.loaded ??= this.serial(async () => {
+      // Only a failed read rejects (and is retried on the next call). Once the file is read, the in-memory state is
+      // authoritative: a failed write must not make the next request re-read the file and fire the same runs again.
       this.schedules = await this.read();
-      const now = this.now();
-      const due: Schedule[] = [];
-      for (const schedule of this.schedules) {
-        if (!schedule.enabled) { delete schedule.nextRunAt; continue; }
-        if (schedule.nextRunAt !== undefined && schedule.nextRunAt <= now) {
-          if (now - schedule.nextRunAt <= SCHEDULE_LIMITS.missedGraceMs) due.push(schedule);
-          else schedule.last = { at: now, outcome: "skipped", reason: "Missed while the server was down (more than an hour ago)." };
+      try {
+        const now = this.now();
+        const due: Schedule[] = [];
+        for (const schedule of this.schedules) {
+          if (!schedule.enabled) { delete schedule.nextRunAt; continue; }
+          if (schedule.nextRunAt !== undefined && schedule.nextRunAt <= now) {
+            // Judge the most recent missed firing, not the oldest: a daily schedule missed for a week still runs once
+            // if today's time was within the grace period.
+            const latest = this.latestMissed(schedule, now);
+            if (now - latest <= SCHEDULE_LIMITS.missedGraceMs) due.push(schedule);
+            else schedule.last = { at: now, outcome: "skipped", reason: "Missed while the server was down (more than an hour ago)." };
+          }
+          schedule.nextRunAt = nextRunAt(schedule.spec, schedule.timeZone, now, schedule.createdAt);
         }
-        schedule.nextRunAt = nextRunAt(schedule.spec, schedule.timeZone, now, schedule.createdAt);
+        for (const schedule of due) await this.fire(schedule);
+        if (this.schedules.length) await this.persist();
+      } finally {
+        this.arm();
       }
-      for (const schedule of due) await this.fire(schedule);
-      if (this.schedules.length) await this.write();
-      this.arm();
     });
-    // A failed load (unreadable file) is retried on the next call instead of being cached.
     this.loaded.catch(() => { this.loaded = undefined; });
     return this.loaded;
+  }
+
+  /** The last firing time at or before `now`, starting from a stored nextRunAt that is already due. */
+  private latestMissed(schedule: Schedule, now: number): number {
+    let latest = schedule.nextRunAt!;
+    // Bounded: an hourly schedule needs one step per missed hour; past the cap the firing counts as too old.
+    for (let step = 0; step < 10_000; step += 1) {
+      const following = nextRunAt(schedule.spec, schedule.timeZone, latest, schedule.createdAt);
+      if (following > now || following <= latest) return latest;
+      latest = following;
+    }
+    return schedule.nextRunAt!;
+  }
+
+  /** The last error writing the schedules file, if the most recent write failed. */
+  storageError(): string | undefined {
+    return this.writeError;
   }
 
   stop() {
@@ -295,6 +334,7 @@ export class Scheduler {
   async save(input: ScheduleInput): Promise<ScheduleView> {
     await this.start();
     return this.serial(async () => {
+      const before = structuredClone(this.schedules);
       const now = this.now();
       let schedule = input.id ? this.schedules.find((item) => item.id === input.id) : undefined;
       if (input.id && !schedule) throw new ScheduleError("Unknown schedule.");
@@ -315,7 +355,7 @@ export class Scheduler {
       if (specChanged) schedule.createdAt = now;
       if (schedule.enabled) schedule.nextRunAt = nextRunAt(schedule.spec, schedule.timeZone, now, schedule.createdAt);
       else delete schedule.nextRunAt;
-      await this.write();
+      await this.writeOrRollback(before);
       this.arm();
       return this.view(schedule);
     });
@@ -324,10 +364,10 @@ export class Scheduler {
   async remove(id: string): Promise<boolean> {
     await this.start();
     return this.serial(async () => {
-      const before = this.schedules.length;
+      const before = this.schedules;
       this.schedules = this.schedules.filter((item) => item.id !== id);
-      if (this.schedules.length === before) return false;
-      await this.write();
+      if (this.schedules.length === before.length) return false;
+      await this.writeOrRollback(before);
       this.arm();
       return true;
     });
@@ -340,7 +380,7 @@ export class Scheduler {
       const schedule = this.schedules.find((item) => item.id === id);
       if (!schedule) throw new ScheduleError("Unknown schedule.");
       await this.fire(schedule);
-      await this.write();
+      await this.persist();
       return this.view(schedule);
     });
   }
@@ -348,17 +388,20 @@ export class Scheduler {
   /** Runs every enabled schedule that is due. Called by the timer; exposed for tests. */
   tick(): Promise<void> {
     return this.serial(async () => {
-      this.timer = undefined;
-      const now = this.now();
-      let changed = false;
-      for (const schedule of this.schedules) {
-        if (!schedule.enabled || schedule.nextRunAt === undefined || schedule.nextRunAt > now) continue;
-        await this.fire(schedule);
-        schedule.nextRunAt = nextRunAt(schedule.spec, schedule.timeZone, now, schedule.createdAt);
-        changed = true;
+      try {
+        const now = this.now();
+        let changed = false;
+        for (const schedule of this.schedules) {
+          if (!schedule.enabled || schedule.nextRunAt === undefined || schedule.nextRunAt > now) continue;
+          await this.fire(schedule);
+          schedule.nextRunAt = nextRunAt(schedule.spec, schedule.timeZone, now, schedule.createdAt);
+          changed = true;
+        }
+        if (changed) await this.persist();
+      } finally {
+        // Always re-arm (arm() clears the previous handle), so a failed write never stops the timer.
+        this.arm();
       }
-      if (changed) await this.write();
-      this.arm();
     });
   }
 
@@ -418,6 +461,8 @@ export class Scheduler {
     for (const item of list.slice(0, SCHEDULE_LIMITS.schedules)) {
       try {
         const stored = item as Schedule;
+        // Every stored schedule needs its own valid id; otherwise it could never be edited, deleted or run.
+        if (typeof stored?.id !== "string" || !ID.test(stored.id) || result.some((other) => other.id === stored.id)) continue;
         const input = validateScheduleInput({
           id: stored.id, name: stored.name, pipeline: stored.pipeline, input: stored.input, spec: stored.spec,
           timeZone: stored.timeZone, budget: stored.budget, webhookUrl: stored.webhookUrl, enabled: stored.enabled,
@@ -428,7 +473,7 @@ export class Scheduler {
           createdAt: number(stored.createdAt) ?? this.now(), updatedAt: number(stored.updatedAt) ?? this.now(),
           ...(typeof stored.lastRunId === "string" ? { lastRunId: stored.lastRunId } : {}),
           ...(number(stored.lastRunAt) !== undefined ? { lastRunAt: stored.lastRunAt } : {}),
-          ...(stored.last && typeof stored.last === "object" ? { last: stored.last } : {}),
+          ...(validOutcome(stored.last) ? { last: stored.last } : {}),
           ...(number(stored.nextRunAt) !== undefined ? { nextRunAt: stored.nextRunAt } : {}),
         });
       } catch { /* A corrupt entry is dropped rather than stopping every schedule. */ }
@@ -436,14 +481,36 @@ export class Scheduler {
     return result;
   }
 
+  /** Writes, recording (not throwing) a failure: used after runs have started, which cannot be undone. */
+  private async persist() {
+    try { await this.write(); }
+    catch { console.error("[whittle] The schedules file could not be written; schedules keep running from memory."); }
+  }
+
+  /** Writes a user's change, restoring the previous schedules if the file cannot be written. */
+  private async writeOrRollback(previous: Schedule[]) {
+    try { await this.write(); }
+    catch {
+      this.schedules = previous;
+      throw new ScheduleError("The change could not be saved: the schedules file cannot be written.");
+    }
+  }
+
   private async write() {
     if (!this.options.file) return;
     const file = this.options.file;
-    await fs.mkdir(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
-    // Webhook URLs can carry tokens: keep the file private to the service user.
-    await fs.writeFile(temp, `${JSON.stringify({ version: 1, schedules: this.schedules }, null, 2)}\n`, { mode: 0o600 });
-    await fs.rename(temp, file);
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      // Webhook URLs can carry tokens: keep the file private to the service user.
+      await fs.writeFile(temp, `${JSON.stringify({ version: 1, schedules: this.schedules }, null, 2)}\n`, { mode: 0o600 });
+      await fs.rename(temp, file);
+    } catch (error) {
+      this.writeError = "The schedules file cannot be written. Schedules keep running, but changes are lost when the server restarts.";
+      await fs.rm(temp, { force: true }).catch(() => {});
+      throw error;
+    }
+    this.writeError = undefined;
   }
 }
 
@@ -494,7 +561,7 @@ export async function handleScheduleRequest(body: Record<string, unknown>, targe
     switch (body.mode) {
       case "schedule-list":
         keys(["mode"]);
-        return { status: 200, data: { schedules: await target.list(), serverTimeZone: serverTimeZone() } };
+        return { status: 200, data: { schedules: await target.list(), serverTimeZone: serverTimeZone(), ...(target.storageError() ? { warning: target.storageError() } : {}) } };
       case "schedule-save":
         keys(["mode", "schedule"]);
         return { status: 200, data: { schedule: await target.save(validateScheduleInput(body.schedule)) } };

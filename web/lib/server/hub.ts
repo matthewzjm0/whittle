@@ -7,7 +7,6 @@ import { createComplete, executeCustomHttp } from "../pipeline/provider";
 import { runManager } from "../pipeline/http";
 import { createMcpHandlers, mcpConfigFromEnv } from "../../cli/mcp/handlers";
 import type { McpConfig, McpHandlers } from "../../cli/mcp/handlers";
-import { createAgentTools } from "../../cli/engine";
 
 /** WHITTLE_PIPELINES_DIR, else ~/.whittle/pipelines (the same default as the stdio MCP server). */
 export function pipelinesDirectory(env = process.env): string {
@@ -30,11 +29,9 @@ export async function agentHub(): Promise<Hub> {
     const dir = pipelinesDirectory(env);
     await fs.mkdir(dir, { recursive: true });
     const config = mcpConfigFromEnv(env);
-    const workspace = env.PIPELINE_WORKSPACE && env.PIPELINE_WORKSPACE.trim() ? path.resolve(/*turbopackIgnore: true*/ env.PIPELINE_WORKSPACE) : path.join(/*turbopackIgnore: true*/ dir, ".pipeline-workspace");
-    const handlers = createMcpHandlers({
-      dir, env, config, complete: createComplete(), customHttp: executeCustomHttp, manager: runManager(),
-      ...(config.agentTools ? { agentTools: () => createAgentTools(workspace) } : {}),
-    });
+    // Runs go through the web app's RunManager, so file tools (when WHITTLE_ALLOW_AGENT_TOOLS allows them) use the
+    // web app's workspace: PIPELINE_WORKSPACE, else .pipeline-workspace in the server's start directory.
+    const handlers = createMcpHandlers({ dir, env, config, complete: createComplete(), customHttp: executeCustomHttp, manager: runManager() });
     return { dir, config, handlers };
   })();
   try {

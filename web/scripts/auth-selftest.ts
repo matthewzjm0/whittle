@@ -46,10 +46,12 @@ export function registerAuthTests(test: (name: string, run: () => void | Promise
     assert.equal((await authorize({ path: "/builder", cookie: await sessionValue(TOKEN, now - SESSION_MAX_AGE_MS - 1), token: TOKEN, now })).action, "login");
   });
 
-  test("local mode refuses DNS-rebinding host names but allows loopback, IPs and listed hosts", () => {
+  test("local mode accepts only loopback and listed hosts", () => {
     assert.equal(hostAllowed("localhost:3000", {}), true);
     assert.equal(hostAllowed("127.0.0.1:3000", {}), true);
-    assert.equal(hostAllowed("192.168.1.20:3000", {}), true);
+    assert.equal(hostAllowed("192.168.1.20:3000", {}), false, "local mode is for this machine only");
+    assert.equal(hostAllowed("[fd00::5]:3000", {}), false);
+    assert.equal(hostAllowed("192.168.1.20:3000", { WHITTLE_ALLOWED_HOSTS: "192.168.1.20" }), true, "an operator can list a LAN address");
     assert.equal(hostAllowed("[::1]:3000", {}), true);
     assert.equal(hostAllowed("attacker.example:3000", {}), false);
     assert.equal(hostAllowed("whittle.lan:3000", { WHITTLE_ALLOWED_HOSTS: "whittle.lan" }), true);

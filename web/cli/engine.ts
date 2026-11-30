@@ -16,11 +16,16 @@ import type { WebResearchConfig } from "../lib/pipeline/research";
 import type { AgentTools, Complete, CustomHttp, PipelineEvent, StudioModel, TokenUsage } from "../lib/pipeline/types";
 import { validateGraph } from "../lib/pipeline/validation";
 import { applyKeys, type Env, type KeyReport } from "./keys";
+import { hasBrand, markBrand } from "../lib/pipeline/brand";
 
 export type { ParsedPipelineFile } from "../components/pipeline/pipeline-file";
 
 /** A friendly, already-safe error for setup problems (bad file, missing tools). */
-export class SetupError extends Error {}
+const SETUP_ERROR = Symbol.for("whittle.SetupError");
+export class SetupError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean { return hasBrand(value, SETUP_ERROR); }
+  constructor(message?: string) { super(message); this.name = "SetupError"; markBrand(this, SETUP_ERROR); }
+}
 
 /** UTF-8 can take up to four bytes per character; the parser enforces the character limit. */
 const MAX_FILE_BYTES = PIPELINE_FILE_MAX_CHARS * 4;

@@ -1,3 +1,5 @@
+import { hasBrand, markBrand } from "./brand";
+
 export const LIMITS = {
   nodes: 64,
   edges: 128,
@@ -98,7 +100,10 @@ const errors = {
   media: [415, "Content-Type must be application/json."],
 } as const;
 
+const PIPELINE_ERROR = Symbol.for("whittle.PipelineError");
+
 export class PipelineError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean { return hasBrand(value, PIPELINE_ERROR); }
   readonly status: number;
   readonly detail?: string;
 
@@ -108,6 +113,7 @@ export class PipelineError extends Error {
     const safe = detail && /^(?:[a-z0-9.-]{1,253}|HTTP \d{3}(?: [a-z0-9-]{1,40}){0,2})$/i.test(detail) ? detail : undefined;
     super(safe ? `${errors[code][1].replace(/\.$/, "")} (${safe}).` : errors[code][1]);
     this.name = "PipelineError";
+    markBrand(this, PIPELINE_ERROR);
     this.status = errors[code][0];
     this.detail = safe;
   }

@@ -157,21 +157,24 @@ export function registerScheduleTests(test: Test) {
   test("schedules: missed firings run once on startup only within the last hour", async () => {
     const dir = tempDir();
     const now = Date.UTC(2026, 0, 5, 7, 30);
-    const stored = (id: string, nextRun: number) => ({
-      ...base, id, enabled: true, createdAt: now - 48 * HOUR, updatedAt: now - 48 * HOUR, nextRunAt: nextRun,
+    const stored = (id: string, time: string, nextRun: number) => ({
+      ...base, id, spec: { kind: "daily", time }, enabled: true, createdAt: now - 96 * HOUR, updatedAt: now - 96 * HOUR, nextRunAt: nextRun,
     });
     const file = path.join(dir, "schedules.json");
     writeFileSync(file, JSON.stringify({ version: 1, schedules: [
-      stored("11111111-1111-4111-8111-111111111111", now - 30 * 60_000),
-      stored("22222222-2222-4222-8222-222222222222", now - 3 * HOUR),
-      stored("33333333-3333-4333-8333-333333333333", now - 26 * HOUR), // several missed: still at most once
+      stored("11111111-1111-4111-8111-111111111111", "07:00", Date.UTC(2026, 0, 5, 7, 0)), // 30 minutes ago
+      stored("22222222-2222-4222-8222-222222222222", "04:00", Date.UTC(2026, 0, 5, 4, 0)), // 3.5 hours ago
+      // Down for three days: judged by today's 07:00, which was 30 minutes ago, and run once, not three times.
+      stored("33333333-3333-4333-8333-333333333333", "07:00", Date.UTC(2026, 0, 2, 7, 0)),
     ] }));
     const h = harness(now, { file });
     await h.scheduler.start();
-    assert.deepEqual(h.started.map((item) => item.id), ["11111111-1111-4111-8111-111111111111"]);
+    assert.deepEqual(h.started.map((item) => item.id), ["11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"]);
     const views = await h.scheduler.list();
     assert.match(views[1].last?.reason ?? "", /Missed while the server was down/);
-    for (const view of views) assert.equal(view.nextRunAt, Date.UTC(2026, 0, 6, 7, 0));
+    assert.equal(views[0].nextRunAt, Date.UTC(2026, 0, 6, 7, 0));
+    assert.equal(views[1].nextRunAt, Date.UTC(2026, 0, 6, 4, 0));
+    assert.equal(views[2].nextRunAt, Date.UTC(2026, 0, 6, 7, 0));
   });
 
   test("schedules: a scheduled run uses the library pipeline, server keys and the schedule's limits", async () => {

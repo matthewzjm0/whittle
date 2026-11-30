@@ -589,7 +589,12 @@ export class RunManager {
       .sort((a, b) => (b.finishedAt ?? b.updatedAt) - (a.finishedAt ?? a.updatedAt));
     const surplus = this.records.size - limit;
     if (surplus <= 0) return;
-    for (const record of finished.slice(-surplus)) await this.forget(record.id);
+    for (const record of finished.slice(-surplus)) {
+      // forget() awaits file removal, so a run picked above may have been resumed in the meantime: check again.
+      const current = this.records.get(record.id);
+      if (!current || current.status === "running" || this.live.has(record.id)) continue;
+      await this.forget(record.id);
+    }
   }
 }
 
