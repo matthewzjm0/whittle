@@ -104,6 +104,34 @@ export function serializeState(state: StudioState, includeModelKeys = true): str
   });
 }
 
+/** Validation codes that a saved draft may still have; runs re-check them before executing. */
+const DRAFT_ERRORS = new Set<GraphValidationCode>([
+  "start-count", "unfinished-path", "model-missing", "agent-missing", "leader-missing", "leader-pool",
+  "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete", "check-incomplete",
+  "custom-config", "orchestrator-wiring", "worker-wiring",
+]);
+
+/** Shape and reference check for a stored pipeline graph. Drafts may be incomplete but never malformed. */
+export function isValidSavedGraph(graph: PipelineGraph, models: StudioModel[], customBlocks: CustomBlockDefinition[]): boolean {
+  if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges) || graph.nodes.length > 64 || graph.edges.length > 128
+  || !graph.nodes.every((n) => n && typeof n.id === "string" && ["start", "model", "agent", "delegated", "condition", "check", "variable", "output", "custom"].includes(n.type)
+    && typeof n.label === "string" && Number.isFinite(n.x) && Number.isFinite(n.y) && Math.abs(n.x) <= 100_000 && Math.abs(n.y) <= 100_000
+     && [n.prompt, n.value, n.modelId, n.validatorModelId, n.variable, n.customBlockId, n.checkOperator].every((value) => value === undefined || typeof value === "string")
+    && (n.workerModelIds === undefined || Array.isArray(n.workerModelIds) && n.workerModelIds.every((value) => typeof value === "string"))
+    && (n.leaderPool === undefined || Array.isArray(n.leaderPool) && n.leaderPool.every((value) => typeof value === "string"))
+    && (n.workerPool === undefined || Array.isArray(n.workerPool) && n.workerPool.every((value) => typeof value === "string"))
+    && (n.outputVariables === undefined || Array.isArray(n.outputVariables) && n.outputVariables.every((value) => typeof value === "string"))
+    && (n.readVariables === undefined || Array.isArray(n.readVariables) && n.readVariables.every((value) => typeof value === "string"))
+    && (n.checkRetries === undefined || typeof n.checkRetries === "number")
+    && (n.leaderAuto === undefined || ["cheap", "value", "performance"].includes(n.leaderAuto))
+    && (n.workerAuto === undefined || ["cheap", "value", "performance"].includes(n.workerAuto))
+    && (n.maxWorkers === undefined || typeof n.maxWorkers === "number")
+    && (n.maxSteps === undefined || typeof n.maxSteps === "number")
+    && (n.condition === undefined || ["contains", "not-contains", "equals"].includes(n.condition)))
+  || !graph.edges.every((e) => e && typeof e.id === "string" && typeof e.from === "string" && typeof e.to === "string" && ["out", "pass", "fail"].includes(e.port))) return false;
+  return !((!graph.nodes.length && graph.edges.length) || (graph.nodes.length && validateGraphIssues(graph, models, customBlocks).some((issue) => !DRAFT_ERRORS.has(issue.code))));
+}
+
 export function restoreState(raw: string): StudioState {
   const parsed = JSON.parse(raw) as Omit<StudioState, "version" | "customBlocks"> & { version: number; customBlocks?: unknown };
   if (![1, 2, 3].includes(parsed.version) || !Array.isArray(parsed.models) || !Array.isArray(parsed.conversations)) throw new Error("Unsupported saved workspace.");
@@ -135,30 +163,7 @@ export function restoreState(raw: string): StudioState {
   validateCustomBlocks(customBlocks);
   const referencedModelIds = customBlocks.flatMap((block) => block.action.kind === "model" ? [block.action.modelId] : []);
   if (referencedModelIds.some((modelId) => !models.some((model) => model.id === modelId))) throw new Error("Invalid custom blocks.");
-  const validGraph = (graph: PipelineGraph) => {
-    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges) || graph.nodes.length > 64 || graph.edges.length > 128
-    || !graph.nodes.every((n) => n && typeof n.id === "string" && ["start", "model", "agent", "delegated", "condition", "check", "variable", "output", "custom"].includes(n.type)
-      && typeof n.label === "string" && Number.isFinite(n.x) && Number.isFinite(n.y) && Math.abs(n.x) <= 100_000 && Math.abs(n.y) <= 100_000
-       && [n.prompt, n.value, n.modelId, n.validatorModelId, n.variable, n.customBlockId, n.checkOperator].every((value) => value === undefined || typeof value === "string")
-      && (n.workerModelIds === undefined || Array.isArray(n.workerModelIds) && n.workerModelIds.every((value) => typeof value === "string"))
-      && (n.leaderPool === undefined || Array.isArray(n.leaderPool) && n.leaderPool.every((value) => typeof value === "string"))
-      && (n.workerPool === undefined || Array.isArray(n.workerPool) && n.workerPool.every((value) => typeof value === "string"))
-      && (n.outputVariables === undefined || Array.isArray(n.outputVariables) && n.outputVariables.every((value) => typeof value === "string"))
-      && (n.readVariables === undefined || Array.isArray(n.readVariables) && n.readVariables.every((value) => typeof value === "string"))
-      && (n.checkRetries === undefined || typeof n.checkRetries === "number")
-      && (n.leaderAuto === undefined || ["cheap", "value", "performance"].includes(n.leaderAuto))
-      && (n.workerAuto === undefined || ["cheap", "value", "performance"].includes(n.workerAuto))
-      && (n.maxWorkers === undefined || typeof n.maxWorkers === "number")
-      && (n.maxSteps === undefined || typeof n.maxSteps === "number")
-      && (n.condition === undefined || ["contains", "not-contains", "equals"].includes(n.condition)))
-    || !graph.edges.every((e) => e && typeof e.id === "string" && typeof e.from === "string" && typeof e.to === "string" && ["out", "pass", "fail"].includes(e.port))) return false;
-    return !((!graph.nodes.length && graph.edges.length) || (graph.nodes.length && validateGraphIssues(graph, models, customBlocks).some((issue) => !draftErrors.has(issue.code))));
-  };
-  const draftErrors = new Set<GraphValidationCode>([
-    "start-count", "unfinished-path", "model-missing", "agent-missing", "leader-missing", "leader-pool",
-    "worker-missing", "worker-pool", "worker-limit", "condition-incomplete", "variable-incomplete", "check-incomplete",
-    "custom-config", "orchestrator-wiring", "worker-wiring",
-  ]);
+  const validGraph = (graph: PipelineGraph) => isValidSavedGraph(graph, models, customBlocks);
   const pipelines = parsed.version === 1
     ? [{ id: "pipeline-migrated", name: parsed.pipelineName || "Untitled pipeline", graph: parsed.graph, input: parsed.input || "" }]
     : parsed.pipelines;

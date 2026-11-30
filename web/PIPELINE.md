@@ -6,7 +6,7 @@ Run `npm run dev` from this project's root and open `http://localhost:3000/build
 
 There are no default or preselected LLMs. **Add model** opens a short provider connection menu: choose OpenRouter, OpenAI, DeepSeek, or an OpenAI-compatible endpoint; enter its API key; then choose a model from the searchable list returned by `GET /models`. If the provider does not expose a model list, enter its model ID manually. Context size is filled from provider metadata when available, otherwise it defaults to 32K and can be changed under advanced settings. Optional input and output costs (USD per 1M tokens) can also be set there; existing saved Delegated workflows use them to rank models. Native Anthropic/Gemini APIs are not supported unless accessed through an OpenAI-compatible gateway.
 
-Model API keys, chats, model metadata, custom block settings, and pipelines are saved unencrypted in this browser. Custom HTTP API keys remain in page memory and must be re-entered after reloading. Workspace import and export controls are not currently available; clearing browser data removes the saved workspace.
+Model API keys, chats, model metadata, custom block settings, and pipelines are saved unencrypted in this browser. Custom HTTP API keys remain in page memory and must be re-entered after reloading. Full workspace import and export is not available yet, but single pipelines can be exported and imported (see below); clearing browser data removes the saved workspace.
 
 Loopback model and custom HTTP endpoints, including local OpenAI-compatible servers, are disabled by default. On a trusted local server only, set `PIPELINE_ALLOW_LOOPBACK=true` before starting Next. For example, in PowerShell:
 
@@ -20,6 +20,8 @@ This studio is a single-user local tool, not a hosted multi-user service. Do not
 ## Pipelines
 
 Create, name, duplicate, switch, save, and delete pipelines in the Pipeline editor. Draft edits are recovered from local storage, but you must click **Save** before a pipeline can run in Chat. Editing its graph or name, or an associated custom block definition, makes it unsaved again. Pipelines from older workspaces must be saved once because older versions did not record explicit saves. Model configuration and credentials remain shared workspace settings, not part of a pipeline snapshot.
+
+**Export pipeline** and **Import pipeline** under the pipeline list move one pipeline between workspaces as a `.whittle.json` file. The file holds the graph, its input, and the model and custom block definitions the pipeline uses; API keys are never written, and export is blocked if a prompt, HTTP header, or other field looks like it contains a credential. On import, models are matched by endpoint and model ID and custom blocks by name and identical settings; anything new is added, and new models arrive without keys. The imported pipeline is added as a new unsaved draft, so review it (HTTP blocks call the URLs in the file) and click **Save** before running it in Chat.
 
 Use **Generate pipeline from task** to describe a project, choose an orchestrator, optionally choose worker models, and set a **Series ↔ Parallel** preference. At 0, the planner uses sequential model steps. Higher settings may generate an Orchestrator, directly connected Worker blocks, and an Assembler. Review and save the graph before running it in Chat. This creates text-model workflows only; it does not browse or generate image files by itself.
 

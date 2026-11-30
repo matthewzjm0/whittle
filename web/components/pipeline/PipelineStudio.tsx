@@ -28,6 +28,7 @@ import {
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
+import { createPipelineFile, importPipelineFile, pipelineFileName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
 import type { ChatMessage, Conversation, SavedPipeline, StudioState } from "./studio-state";
 import s from "./studio.module.css";
 
@@ -99,6 +100,7 @@ export function PipelineStudio() {
   const requestRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
+  const pipelineImportRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const unparsedStorageRef = useRef<string | null>(null);
@@ -351,6 +353,43 @@ export function PipelineStudio() {
     setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(source ? `Created a copy of "${source.name}".` : "Created a new pipeline.");
+  }
+
+  function exportPipeline() {
+    if (!activePipeline) return;
+    try {
+      const secrets = [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : []);
+      const text = createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph }, state.models, state.customBlocks, secrets);
+      const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = pipelineFileName(state.pipelineName);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setError("");
+      setStatus(`Exported "${state.pipelineName.trim() || "Untitled pipeline"}". API keys are not included.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to export this pipeline.");
+    }
+  }
+
+  async function importPipeline(file: File | undefined) {
+    if (!file || busy) return;
+    try {
+      if (file.size > PIPELINE_FILE_MAX_CHARS * 4) throw new Error("Pipeline file is larger than 2 MiB.");
+      const result = importPipelineFile(await file.text(), state);
+      clearUndo();
+      setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
+        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input }));
+      setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
+      const added = [
+        result.addedModels.length ? `Added ${result.addedModels.length} model${result.addedModels.length === 1 ? "" : "s"} without API keys (${result.addedModels.join(", ")}); add keys before running.` : "",
+        result.addedBlocks.length ? `Added ${result.addedBlocks.length} custom block${result.addedBlocks.length === 1 ? "" : "s"}.` : "",
+      ].filter(Boolean).join(" ");
+      setStatus(`Imported "${result.pipeline.name}". Review it and click Save before running it in Chat.${added ? ` ${added}` : ""}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to import this pipeline file.");
+    }
   }
 
   function addGeneratedPipeline(pipeline: GeneratedPipeline): boolean {
@@ -739,6 +778,8 @@ export function PipelineStudio() {
                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "delegated").length} delegated &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
               </button>)}</div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json file">Import pipeline</button></div>
+              <input ref={pipelineImportRef} type="file" accept=".json,application/json" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importPipeline(file); }} />
             </div>
             <p className={s.sidebarHint}>Click to add. Drag onto the canvas to place.</p>
             <div className={s.blockList}>{BLOCKS.map((block) => <button key={block.type} className={s.paletteItem} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline}

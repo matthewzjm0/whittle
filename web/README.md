@@ -22,7 +22,7 @@ npm start          # serve the production build
 
 - Model API keys are saved unencrypted in browser storage. Custom-block API keys stay in memory; workspace exports exclude both.
 - You connect and pay for your own models. There is no bundled key, no middleman, and no default provider; costs are billed directly to the accounts you configure.
-- Workspace data (pipelines, chats, models and model keys) is stored unencrypted per-browser. The app currently has no workspace backup or migration buttons; clearing browser data removes the workspace.
+- Workspace data (pipelines, chats, models and model keys) is stored unencrypted per-browser. There is no full workspace backup yet; individual pipelines can be exported and imported as `.whittle.json` files (without API keys). Clearing browser data removes the workspace.
 - This is a single-user local tool, not a hosted multi-user service. Loopback/self-hosted endpoints are disabled by default (`PIPELINE_ALLOW_LOOPBACK=false` in `.env.example`); enable only on a machine you trust, and never expose a loopback-enabled instance to an untrusted network.
 - Requests are same-origin with bounded validation in `lib/pipeline/`; the browser never talks to providers directly.
 
