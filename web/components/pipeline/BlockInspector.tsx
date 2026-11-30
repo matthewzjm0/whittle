@@ -1,9 +1,10 @@
 "use client";
 
-import { AUTO_STRATEGY_LABELS, CHECK_OPERATOR_LABELS, checkTargetLabel, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, formatTokenCost, LIMITS, resolveDelegatedModels } from "@/lib/pipeline";
+import { AUTO_STRATEGY_LABELS, CHECK_OPERATOR_LABELS, checkTargetLabel, DEFAULT_DELEGATED_WORKERS, formatTokenCost, LIMITS, resolveDelegatedModels } from "@/lib/pipeline";
 import type { CustomBlockDefinition, DelegationAuto, PipelineGraph, PipelineNode, StudioModel } from "@/lib/pipeline";
 import { Field } from "./Field";
 import { customBlockKind, customBlockSummary } from "./studio-helpers";
+import { ModelToolsFields } from "./ModelToolsFields";
 import s from "./studio.module.css";
 
 type BlockInspectorProps = {
@@ -18,10 +19,12 @@ type BlockInspectorProps = {
   onDeselect: () => void;
   onAddModel: () => void;
   onEditCustomBlock: (id: string) => void;
+  /** A search provider is configured for runs, so Model blocks can use web research. */
+  webConfigured: boolean;
 };
 
 /** Inspector settings for the selected pipeline block. */
-export function BlockInspector({ node, customBlock, graph, models, maxCheckRetries, busy, changeGraph, onDeselect, onAddModel, onEditCustomBlock }: BlockInspectorProps) {
+export function BlockInspector({ node, customBlock, graph, models, maxCheckRetries, busy, changeGraph, onDeselect, onAddModel, onEditCustomBlock, webConfigured }: BlockInspectorProps) {
   const delegation = node.type === "delegated" ? resolveDelegatedModels(node, models) : undefined;
   const leaderPool = node.leaderPool ?? [];
   const workerPool = node.workerPool ?? [];
@@ -64,11 +67,17 @@ export function BlockInspector({ node, customBlock, graph, models, maxCheckRetri
     {node.type === "agent" && <>
       <Field label="Model"><select value={node.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
       <Field label="Instructions" hint="Optional. The block's input is always sent as the user message; the chosen model then decides which tools to call, if any."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task the agent should work on..." value={node.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-      <Field label="Max model calls in block" hint={`The step budget for the whole block (1-${LIMITS.agentMaxSteps}). The final answer is itself one call, so tool use gets at most one less. Exceeding it fails the run with an explicit error.`}><input type="number" min={1} max={LIMITS.agentMaxSteps} value={node.maxSteps ?? DEFAULT_AGENT_STEPS} onChange={(e) => updateNode({ maxSteps: Math.max(1, Math.min(LIMITS.agentMaxSteps, Math.floor(Number(e.target.value)) || 1)) })} /></Field>
+      <ModelToolsFields node={node} webConfigured={webConfigured} updateNode={updateNode} />
+      <button type="button" className={s.ghostButton} onClick={() => {
+        // Agent blocks are Model blocks with file tools; converting keeps the model, instructions and step limit.
+        const next: PipelineNode = { ...node, type: "model", modelMode: "single", tools: { ...node.tools, files: true } };
+        changeGraph({ ...graph, nodes: graph.nodes.map((item) => item.id === node.id ? next : item) });
+      }}>Convert to a Model block with file tools</button>
     </>}
     {node.type === "model" && <>
       <Field label="Model"><select value={node.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
       <Field label="Instructions" hint={node.modelMode === "orchestrator" ? `Connect Worker blocks directly to this block. Connected workers: ${graph.edges.filter((edge) => edge.from === node.id && graph.nodes.some((n) => n.id === edge.to && n.type === "model" && n.modelMode === "worker")).length}.` : node.modelMode === "worker" ? "Receives the assigned task and original input from its Orchestrator." : node.modelMode === "assembler" ? "Receives the joined worker results and combines them into a complete answer." : "Previous block output is always sent as the user message."}><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={node.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
+      <ModelToolsFields node={node} webConfigured={webConfigured} updateNode={updateNode} />
       {node.modelMode === "orchestrator" && <div className={s.delegationSection}><span className={s.delegationTitle}>Connected workers</span>{graph.edges.filter((edge) => edge.from === node.id).map((edge) => graph.nodes.find((n) => n.id === edge.to)).filter((n): n is PipelineNode => !!n && n.type === "model" && n.modelMode === "worker").map((worker) => <small key={worker.id}>{worker.label || "Worker"} · {models.find((model) => model.id === worker.modelId)?.name ?? "Model unavailable"}</small>)}</div>}
     </>}
     {node.type === "delegated" && <>

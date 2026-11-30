@@ -6,7 +6,6 @@ import type { SavedPipeline, StudioState } from "./studio-state";
 /** Built-in blocks offered in the Pipelines palette. */
 export const BLOCKS = [
   { type: "start", mark: "GO", label: "Start", detail: "Receive your input" },
-  { type: "agent", mark: "AGT", label: "Agent", detail: "Call tools until answered" },
   { type: "condition", mark: "IF", label: "Condition", detail: "Branch on response text" },
   { type: "variable", mark: "x=", label: "Set variable", detail: "Keep or transform a value" },
   { type: "output", mark: "OUT", label: "Output", detail: "Return the final result" },

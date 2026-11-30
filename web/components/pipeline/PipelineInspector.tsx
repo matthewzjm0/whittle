@@ -1,5 +1,6 @@
 "use client";
 
+import { webResearchRequest } from "./web-research-settings";
 import type { CustomBlockDefinition, PipelineGraph, PipelineNode } from "@/lib/pipeline";
 import { BlockInspector } from "./BlockInspector";
 import { Field } from "./Field";
@@ -32,7 +33,8 @@ type PipelineInspectorProps = {
 export function PipelineInspector({ node, customBlock, state, activePipeline, busy, running, changeGraph, onDeselect, onAddModel, onEditCustomBlock, onDetailsChange, workerInputs, output, graphErrors }: PipelineInspectorProps) {
   return <>
     {node ? <BlockInspector node={node} customBlock={customBlock} graph={state.graph} models={state.models} maxCheckRetries={state.maxCheckRetries}
-      busy={busy} changeGraph={changeGraph} onDeselect={onDeselect} onAddModel={onAddModel} onEditCustomBlock={onEditCustomBlock} />
+      busy={busy} changeGraph={changeGraph} onDeselect={onDeselect} onAddModel={onAddModel} onEditCustomBlock={onEditCustomBlock}
+      webConfigured={webResearchRequest(state.webResearch) !== undefined} />
      : <fieldset disabled={busy} className={s.fieldset} aria-label="Pipeline details">
       <span className={s.eyebrow}>PIPELINE DETAILS</span>
       <Field label="Description" hint="One or two sentences on what this pipeline does and when to use it. Agents read this to choose a pipeline, and search uses it.">

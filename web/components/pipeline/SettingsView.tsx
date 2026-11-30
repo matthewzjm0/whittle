@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultWebResearch, webResearchProblem } from "./web-research-settings";
+import type { WebResearchSetting } from "./web-research-settings";
 import type { Dispatch, SetStateAction } from "react";
 import { LIMITS } from "@/lib/pipeline";
 import { Field } from "./Field";
@@ -17,6 +19,15 @@ type SettingsViewProps = {
 
 /** The Settings tab: workspace-wide run settings. */
 export function SettingsView({ state, setState, busy, setError }: SettingsViewProps) {
+  const web = state.webResearch ?? defaultWebResearch();
+  function updateWeb(patch: Partial<WebResearchSetting>) {
+    setState((previous) => {
+      const next: WebResearchSetting = { ...(previous.webResearch ?? defaultWebResearch()), ...patch };
+      if (next.provider !== "brave") delete next.apiKey;
+      if (next.provider === "none") { const copy = { ...previous }; delete copy.webResearch; return copy; }
+      return { ...previous, webResearch: next };
+    });
+  }
   function updateRunSettings(patch: Partial<StudioState["runSettings"]>) {
     setState((previous) => {
       const next: Record<string, unknown> = { ...previous.runSettings, ...patch };
@@ -47,6 +58,22 @@ export function SettingsView({ state, setState, busy, setError }: SettingsViewPr
     <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={busy}
       onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
     <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
+    <fieldset className={s.settingsGroup} aria-label="Web research">
+      <legend>Web research</legend>
+      <small className={s.settingsNote}>Lets Model blocks search the web and read pages on their own when they need information. Turn it off per block under Tools. Each search and page counts toward run limits.</small>
+      <Field label="Search service" hint="SearXNG is free and can run on your own machine; Brave Search needs an API key.">
+        <select value={web.provider} disabled={busy} onChange={(event) => updateWeb({ provider: event.target.value as WebResearchSetting["provider"] })}>
+          <option value="none">Off</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option>
+        </select>
+      </Field>
+      {web.provider === "searxng" && <Field label="SearXNG address" hint="For example http://localhost:8888 (a SearXNG on this machine needs PIPELINE_ALLOW_LOOPBACK=true) or an https:// address. The instance must allow the JSON format.">
+        <input type="url" inputMode="url" placeholder="http://localhost:8888" value={web.baseUrl} disabled={busy} maxLength={2048} onChange={(event) => updateWeb({ baseUrl: event.target.value })} />
+      </Field>}
+      {web.provider === "brave" && <Field label="Brave Search API key" hint="Kept in this page only, never saved; re-enter it after a reload.">
+        <input type="password" autoComplete="off" value={web.apiKey ?? ""} disabled={busy} onChange={(event) => updateWeb({ apiKey: event.target.value })} />
+      </Field>}
+      {web.provider !== "none" && webResearchProblem(web) && <small className={s.settingsNote} role="alert">{webResearchProblem(web)}</small>}
+    </fieldset>
     <fieldset className={s.settingsGroup} aria-label="Background runs">
       <legend>Background runs</legend>
       <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={busy}

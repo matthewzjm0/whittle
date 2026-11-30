@@ -6,6 +6,7 @@ import { DEFAULT_AGENT_STEPS, LIMITS } from "../../lib/pipeline";
 import { nodeTools } from "../../lib/pipeline/research";
 import { Field } from "./Field";
 import { toolsPatch } from "./web-research-settings";
+import s from "./studio.module.css";
 
 export type ModelToolsFieldsProps = {
   node: PipelineNode;
@@ -23,7 +24,7 @@ export function ModelToolsFields({ node, webConfigured, updateNode }: ModelTools
     ? "The model can call web_search and fetch_page on its own. Each call it makes counts toward the run's limits."
     : "No search provider is configured. Choose SearXNG or Brave Search in Settings to enable web research.";
   return (
-    <fieldset>
+    <fieldset className={s.settingsGroup} aria-label="Tools">
       <legend>Tools</legend>
       <Field label="Web research" hint={webHint}>
         <input type="checkbox" checked={node.tools?.web !== false} disabled={!webConfigured}

@@ -9,7 +9,7 @@ import { saveArtifact } from "./artifact-state";
 import { BackgroundRunError, followBackgroundRun, getBackgroundRun, notifyRunFinished, resumeBackgroundRun, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { RunSummary as BackgroundRunSummary } from "./background-run";
 import { extractHtmlDocument } from "./html-preview";
-import { backgroundRunBody, resumeRunBody } from "./run-request";
+import { backgroundRunBody, resumeRunBody, webResearchField } from "./run-request";
 import { wallClock, WORKER_INPUT_HISTORY } from "./studio-helpers";
 import type { WorkerInput } from "./studio-helpers";
 import { newChatMessage } from "./studio-state";
@@ -110,7 +110,7 @@ export function useBackgroundRuns({ state, stateRef, setState, ready, busy, runM
   async function streamPipelineEvents(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
     const response = await fetch("/api/pipeline", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs, budget: runBudgetFromSettings(state.runSettings) }),
+      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs, budget: runBudgetFromSettings(state.runSettings), ...webResearchField(state) }),
     });
     if (!response.ok) throw new Error((await response.json()).error || `Request failed (${response.status}).`);
     if (!response.body) throw new Error("The pipeline did not return a result stream.");
