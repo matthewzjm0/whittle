@@ -60,12 +60,17 @@ export function callCost(model: StudioModel, usage: TokenUsage | undefined): num
   return (usage.input * (model.inputCostPerMillion ?? 0) + usage.output * (model.outputCostPerMillion ?? 0)) / 1_000_000;
 }
 
-export function withRunBudget(complete: Complete, budget: RunBudget, parent?: AbortSignal, now: () => number = Date.now): BudgetedRun {
+/**
+ * `initial` carries spend from before a resume (a run continued after a server restart), so the
+ * caps cover the whole run: its calls, cost and elapsed time count toward the same limits.
+ */
+export function withRunBudget(complete: Complete, budget: RunBudget, parent?: AbortSignal, now: () => number = Date.now, initial?: BudgetSpend): BudgetedRun {
   const controller = new AbortController();
-  const started = now();
-  let cost = 0;
-  let costKnown = true;
-  let modelCalls = 0;
+  const priorElapsed = initial?.elapsedMs ?? 0;
+  const started = now() - priorElapsed;
+  let cost = initial?.cost ?? 0;
+  let costKnown = initial?.costKnown ?? true;
+  let modelCalls = initial?.modelCalls ?? 0;
   let reason: PipelineError | undefined;
   const stop = (error: PipelineError) => {
     if (!reason) reason = error;
@@ -75,7 +80,7 @@ export function withRunBudget(complete: Complete, budget: RunBudget, parent?: Ab
   if (parent?.aborted) controller.abort();
   parent?.addEventListener("abort", onParentAbort, { once: true });
   const timer = budget.maxDurationMs === undefined ? undefined
-    : setTimeout(() => stop(new PipelineError("budgetTime")), budget.maxDurationMs);
+    : setTimeout(() => stop(new PipelineError("budgetTime")), Math.max(0, budget.maxDurationMs - priorElapsed));
   // Long timers must not keep a CLI process alive after its run settles.
   (timer as { unref?: () => void } | undefined)?.unref?.();
 

@@ -34,9 +34,12 @@ function limits(run: RunSummary): string {
  * Server-side run history. Runs keep going when the tab closes, so this view is where overnight
  * results, failures and costs are reviewed. It polls while any run is active and the page is visible.
  */
-export function RunHistory({ onOpenConversation, hasConversation }: {
+export function RunHistory({ onOpenConversation, hasConversation, canResume, onResume }: {
   onOpenConversation: (conversationId: string) => void;
   hasConversation: (conversationId: string) => boolean;
+  /** True when this browser still has the run's conversation and pipeline, which a resume rebuilds the request from. */
+  canResume: (run: RunSummary) => boolean;
+  onResume: (run: RunSummary) => void;
 }) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [error, setError] = useState("");
@@ -124,19 +127,22 @@ export function RunHistory({ onOpenConversation, hasConversation }: {
         const elapsed = run.status === "running" ? run.spend.elapsedMs : (run.finishedAt ?? run.updatedAt) - run.createdAt;
         return <li key={run.id} className={`${s.run} ${s[run.status]}`}>
           <button type="button" className={s.summary} aria-expanded={open} onClick={() => void expand(run)}>
-            <span className={s.badge}>{run.stoppedBy === "budget" ? "Limit reached" : STATUS_LABEL[run.status]}</span>
+            <span className={s.badge}>{run.stoppedBy === "budget" ? "Limit reached" : run.status === "interrupted" && run.resumable ? "Interrupted · resumable" : STATUS_LABEL[run.status]}</span>
             <span className={s.title}><strong>{run.pipelineName}</strong><small>{run.inputPreview.replace(/\s+/g, " ").slice(0, 140) || "No input"}</small></span>
             <span className={s.meta}><span>{formatWhen(run.createdAt)}</span><span>{formatRunDuration(elapsed)}</span><span>{formatCost(run)}</span></span>
           </button>
           {open && <div className={s.detail}>
             {limits(run) && <p className={s.note}>{limits(run)}</p>}
             {run.error && <p className={s.runError}>{run.error}</p>}
+            {run.status === "interrupted" && run.resumable && !canResume(run) && <p className={s.note}>Resuming resends the pipeline, models and conversation from the browser that started this run (API keys are never saved on the server), and that conversation or pipeline is not in this browser.</p>}
+            {run.status === "interrupted" && run.resumable && canResume(run) && <p className={s.note}>Resume continues from the last completed block. A block that was mid-call when the server stopped runs again, so that call may be billed twice. If the pipeline, models or conversation changed since, the server refuses and you can retry the message instead.</p>}
             {run.notify?.webhook && <p className={s.note}>{run.notify.error ? `Webhook failed: ${run.notify.error}` : run.notify.sentAt ? "Webhook notified." : "Webhook pending."}</p>}
             {output !== undefined && <>
               <pre className={s.output} tabIndex={0} aria-label="Run output">{output}{run.outputTruncated && fullOutput[run.id] === undefined ? "\n…" : ""}</pre>
             </>}
             <div className={s.actions}>
               {output !== undefined && <button type="button" className={s.button} onClick={() => void copy(output)}>Copy output</button>}
+              {run.status === "interrupted" && run.resumable && canResume(run) && <button type="button" className={s.button} onClick={() => onResume(run)}>Resume</button>}
               {run.conversationId && hasConversation(run.conversationId) && <button type="button" className={s.button} onClick={() => onOpenConversation(run.conversationId!)}>Open conversation</button>}
               {run.status === "running"
                 ? <button type="button" className={`${s.button} ${s.danger}`} onClick={() => void stop(run)}>Stop run</button>
