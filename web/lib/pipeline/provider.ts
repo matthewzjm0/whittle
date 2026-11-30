@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -93,12 +94,15 @@ function toWireTools(tools: ToolSpec[]): object[] {
 
 function parseWireToolCalls(raw: unknown): ToolCall[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  return raw.map((entry) => {
+  const round = randomUUID().slice(0, 8);
+  return raw.map((entry, index) => {
     const call = (entry ?? {}) as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
     // Some OpenAI-compatible servers return arguments as an object instead of a JSON string.
     const args = call.function?.arguments;
     const argumentText = args !== null && typeof args === "object" ? JSON.stringify(args) : args;
-    return { id: call.id, name: call.function?.name, arguments: argumentText } as ToolCall;
+    // Some local servers and gateways omit tool-call ids; give each call one so its result can be matched.
+    const id = call.id === undefined || call.id === null || call.id === "" ? `call_${round}_${index}` : call.id;
+    return { id, name: call.function?.name, arguments: argumentText } as ToolCall;
   });
 }
 

@@ -3,7 +3,7 @@
 // step budget. Pure presentation: the caller passes the selected node and an updateNode callback.
 import type { PipelineNode } from "../../lib/pipeline";
 import { DEFAULT_AGENT_STEPS, LIMITS } from "../../lib/pipeline";
-import { nodeTools } from "../../lib/pipeline/research";
+import { nodeTools, webWanted } from "../../lib/pipeline/research";
 import { Field } from "./Field";
 import { toolsPatch } from "./web-research-settings";
 import s from "./studio.module.css";
@@ -20,14 +20,17 @@ export function ModelToolsFields({ node, webConfigured, updateNode }: ModelTools
   if (!single) return null;
   const agent = node.type === "agent";
   const active = nodeTools(node, webConfigured);
-  const webHint = webConfigured
-    ? "The model can call web_search and fetch_page on its own. Each call it makes counts toward the run's limits."
-    : "No search provider is configured. Choose SearXNG or Brave Search in Settings to enable web research.";
+  const wantsWeb = webWanted(node.tools, active.files);
+  const webHint = !webConfigured
+    ? "No search provider is configured. Choose SearXNG or Brave Search in Settings to enable web research."
+    : active.files
+      ? "Off by default with workspace files: a page the model reads could tell it to read your files and send them elsewhere. Turn on only if you trust what it will read. Each call counts toward the run's limits."
+      : "The model can call web_search and fetch_page on its own. Each call it makes counts toward the run's limits.";
   return (
     <fieldset className={s.settingsGroup} aria-label="Tools">
       <legend>Tools</legend>
       <Field label="Web research" hint={webHint}>
-        <input type="checkbox" checked={node.tools?.web !== false} disabled={!webConfigured}
+        <input type="checkbox" checked={wantsWeb} disabled={!webConfigured}
           onChange={(e) => updateNode(toolsPatch(node, "web", e.target.checked))} />
       </Field>
       <Field label="Workspace files" hint={agent ? "Agent blocks always have file tools." : "read_file, list_files, write_file and edit_file in the server's workspace folder."}>

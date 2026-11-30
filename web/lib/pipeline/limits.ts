@@ -39,6 +39,8 @@ export const LIMITS = {
   toolCallIdChars: 128,
   toolArgumentChars: 65_536,
   agentMaxSteps: 64,
+  /** Tool calls one block may execute in total (web requests, file operations, commands); later calls get an error. */
+  agentToolCalls: 128,
   checkRetries: 20,
   checkTargetChars: 2048,
   variablesPerNode: 8,

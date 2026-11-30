@@ -75,6 +75,7 @@ export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<A
   const tokens = specTokens(specs);
   const completions: CompletionResult[] = [];
   let iteration = 0;
+  let toolCalls = 0;
   for (;;) {
     assertContext(model, messages, maxOutputTokens, { allowToolMessages: true, extraInputTokens: tokens });
     checkAbort(signal);
@@ -84,12 +85,18 @@ export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<A
     completions.push(completion);
     if (!completion.toolCalls) return { output: completion.text, completions, iterations: iteration };
     validateToolCalls(completion.toolCalls, "response");
+    // The budget counts model calls: with none left for the answer, running the requested tools (which may write
+    // files or run commands) would only have side effects. The conversation size cap fails the same way.
+    if (iteration >= maxSteps || messages.length + 1 + completion.toolCalls.length > LIMITS.messages) throw new PipelineError("agent");
     messages.push({ role: "assistant", content: completion.text, toolCalls: completion.toolCalls });
     for (const call of completion.toolCalls) {
       yield step(iteration, call.name);
       let result: string;
       try {
-        result = await execute(call, signal);
+        toolCalls += 1;
+        result = toolCalls > LIMITS.agentToolCalls
+          ? `Error: this block has used its ${LIMITS.agentToolCalls} tool calls. Answer with what you have.`
+          : await execute(call, signal);
       } catch (error) {
         const safe = safeError(error);
         if (safe.code === "cancelled") throw safe;
@@ -99,7 +106,5 @@ export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<A
       messages.push({ role: "tool", toolCallId: call.id, content: result });
     }
     checkAbort(signal);
-    // The budget counts model calls; a round that just executed tools still needs a final call.
-    if (iteration >= maxSteps) throw new PipelineError("agent");
   }
 }

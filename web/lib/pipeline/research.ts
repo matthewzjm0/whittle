@@ -64,17 +64,21 @@ export function normalizeGraph(graph: PipelineGraph): PipelineGraph {
 }
 
 /**
- * Tools a (normalized) node runs with. Web is on by default for single Model blocks when the run
- * has a search provider, unless the node sets `tools.web: false`. Files are opt-in (Agent blocks
- * always have them). Orchestrator, Worker and Assembler blocks never use tools.
+ * Tools a (normalized) node runs with. Files are opt-in (Agent blocks always have them). Web is on by default for
+ * single Model blocks when the run has a search provider, unless the node sets `tools.web: false`; for a block with
+ * file tools it is off unless the node sets `tools.web: true`, because a fetched page could otherwise tell the model
+ * to read workspace files and send them out in a later fetch. Orchestrator, Worker and Assembler blocks never use tools.
  */
 export function nodeTools(node: PipelineNode, webConfigured: boolean): NodeTools {
   const normalized = normalizeNode(node);
   if (normalized.type !== "model" || (normalized.modelMode !== undefined && normalized.modelMode !== "single")) return { web: false, files: false };
-  return {
-    web: webConfigured && normalized.tools?.web !== false,
-    files: normalized.tools?.files === true,
-  };
+  const files = normalized.tools?.files === true;
+  return { web: webConfigured && webWanted(normalized.tools, files), files };
+}
+
+/** Whether a block asks for web research, before checking that a provider is configured. */
+export function webWanted(tools: PipelineNode["tools"], files: boolean): boolean {
+  return tools?.web === true || (tools?.web !== false && !files);
 }
 
 /** Reads the server-side default (server mode, CLI and MCP). Keys come only from the environment. */

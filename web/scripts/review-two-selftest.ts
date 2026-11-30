@@ -12,6 +12,10 @@ import { SetupError } from "../cli/engine";
 import { PipelineFileError } from "../components/pipeline/pipeline-file";
 import { runPipeline } from "../lib/pipeline/runner";
 import { backEdges } from "../lib/pipeline/reach";
+import { nodeTools } from "../lib/pipeline/research";
+import { parseCustomEndpoint } from "../lib/pipeline/endpoint";
+import { runAgentLoop } from "../lib/pipeline/agent";
+import { LIMITS } from "../lib/pipeline/limits";
 import type { Complete, PipelineEdge, PipelineEvent, PipelineGraph, PipelineNode, StudioModel } from "../lib/pipeline/types";
 
 type Test = (name: string, run: () => void | Promise<void>) => void;
@@ -173,5 +177,54 @@ export function registerReviewTwoTests(test: Test) {
       edges: [edge("a", "start", "W"), edge("b", "W", "C"), edge("c", "C", "F", "fail"), edge("d", "F", "C"), edge("e", "C", "out", "pass")],
     };
     for (const edges of permutations(fixLoop.edges)) assert.deepEqual([...backEdges({ ...fixLoop, edges })], ["d"]);
+  });
+
+  test("review 2: blocks with file tools get web research only when they ask for it", () => {
+    const model = (tools?: PipelineNode["tools"]): PipelineNode => ({ id: "m", type: "model", x: 0, y: 0, label: "m", modelId: "x", ...(tools ? { tools } : {}) });
+    assert.deepEqual(nodeTools(model(), true), { web: true, files: false });
+    assert.deepEqual(nodeTools(model({ files: true }), true), { web: false, files: true }, "files alone: no web");
+    assert.deepEqual(nodeTools(model({ files: true, web: true }), true), { web: true, files: true });
+    assert.deepEqual(nodeTools({ ...model(), type: "agent" }, true), { web: false, files: true }, "Agent blocks too");
+    assert.deepEqual(nodeTools(model({ web: true }), false), { web: false, files: false }, "never without a provider");
+  });
+
+  test("review 2: credential-like query parameters are refused in saved block URLs", () => {
+    for (const name of ["api_token", "auth_token", "x-api-key", "subscription-key", "private_token", "access_key", "apiKey", "sig", "client_secret", "password"]) {
+      assert.throws(() => parseCustomEndpoint(`https://api.example.com/v1/items?${name}=abc`), PipelineError, name);
+    }
+    for (const name of ["q", "page", "limit", "format", "author", "config"]) {
+      assert.ok(parseCustomEndpoint(`https://api.example.com/v1/items?${name}=abc`), name);
+    }
+  });
+
+  test("review 2: the tool loop runs no tools without budget left, and caps tool calls per block", async () => {
+    const model: StudioModel = { id: "m", name: "M", model: "x", baseUrl: "https://api.example.com/v1", contextWindow: 1_000_000 };
+    const spec = { name: "read_file", description: "Read.", parameters: { type: "object", properties: {}, additionalProperties: false } };
+    const drain = async (generator: AsyncGenerator<unknown, unknown>) => { for (;;) { const next = await generator.next(); if (next.done) return next.value; } };
+    let executed = 0;
+    const calls = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `c${index}`, name: "read_file", arguments: "{}" }));
+    // maxSteps 1: the model asks for a tool, but no call is left for the answer, so the tool never runs.
+    await assert.rejects(drain(runAgentLoop({
+      nodeId: "a", branchId: "1", model, systemPrompt: "", input: "x", specs: [spec], maxSteps: 1, maxOutputTokens: 64,
+      execute: async () => { executed += 1; return "ok"; },
+      complete: async () => ({ text: "", toolCalls: calls(1) }), signal: new AbortController().signal,
+    })), (error: unknown) => error instanceof PipelineError && error.code === "agent");
+    assert.equal(executed, 0);
+    // Past the per-block cap, further calls get an error result instead of running.
+    let rounds = 0;
+    const results: string[] = [];
+    const output = await drain(runAgentLoop({
+      nodeId: "a", branchId: "1", model, systemPrompt: "", input: "x", specs: [spec], maxSteps: LIMITS.agentMaxSteps, maxOutputTokens: 64,
+      execute: async () => { executed += 1; return "ok"; },
+      complete: async (_model, messages) => {
+        for (const message of messages) if (message.role === "tool") results.push(message.content);
+        rounds += 1;
+        return rounds <= 10 ? { text: "", toolCalls: calls(16) } : { text: "done" };
+      },
+      signal: new AbortController().signal,
+    })) as { output: string };
+    assert.equal(output.output, "done");
+    assert.equal(executed, LIMITS.agentToolCalls);
+    assert.match(results.at(-1)!, /used its 128 tool calls/);
   });
 }

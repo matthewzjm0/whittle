@@ -7,7 +7,7 @@ import { resolveDelegatedModels } from "./delegation";
 import { backEdges, reachableNodes } from "./reach";
 import { runAgentLoop } from "./agent";
 import { evaluateCheck } from "./check";
-import { decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
+import { CHECKPOINT_MAX_CHARS, decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
 import type { Branch, JoinArrival, RunCheckpoint } from "./checkpoint";
 import { executeWebTool, nodeTools, normalizeGraph, WEB_TOOL_NAMES, WEB_TOOL_SPECS } from "./research";
 import type { WebResearchConfig } from "./research";
@@ -310,10 +310,14 @@ export async function* runPipeline(options: {
     const checkpoint = () => {
       if (!options.onCheckpoint || !completedSinceCheckpoint) return;
       completedSinceCheckpoint = false;
-      options.onCheckpoint(encodeCheckpoint({
+      const encoded = encodeCheckpoint({
         executions, branches, joins, checkFailures, terminalOutputs, terminalOutputChars,
         totals: { modelCalls, usageKnown, cost: totalCost, costKnown, ...(totalUsage ? { usage: totalUsage } : {}) },
-      }));
+      });
+      // A checkpoint larger than a resume accepts would only fail later: keep the previous one instead, so a resume
+      // starts from an earlier block rather than not at all.
+      if (JSON.stringify(encoded).length > CHECKPOINT_MAX_CHARS) return;
+      options.onCheckpoint(encoded);
     };
     while (branches.length || joins.size) {
       checkpoint();
