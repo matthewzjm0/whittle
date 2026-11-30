@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, formatEstimate, LIMITS, reachableNodes, validateGraph } from "@/lib/pipeline";
 import type { CustomBlockDefinition, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
-import { Field } from "./Field";
 import { ModelDialog } from "./ModelDialog";
 import { CustomBlockDialog } from "./CustomBlockDialog";
 import { PipelineCanvas } from "./PipelineCanvas";
@@ -19,7 +18,8 @@ import { extractFileText } from "./file-input";
 import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
 import { ArtifactPanel } from "./ArtifactPanel";
 import { RunsView } from "./RunsView";
-import { BlockInspector } from "./BlockInspector";
+import { PipelineInspector } from "./PipelineInspector";
+import { ChatContextInspector } from "./ChatContextInspector";
 import { SettingsView } from "./SettingsView";
 import { saveArtifact } from "./artifact-state";
 import { extractHtmlDocument } from "./html-preview";
@@ -28,7 +28,7 @@ import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
   resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY, PIPELINE_TEXT_LIMITS } from "./studio-state";
+import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
@@ -1173,44 +1173,13 @@ export function PipelineStudio() {
         {inspectorOpen && (tab === "chat" || tab === "pipeline") && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
-            {tab === "pipeline" ? <>
-              {selectedNode ? <BlockInspector node={selectedNode} customBlock={selectedCustomBlock} graph={state.graph} models={state.models} maxCheckRetries={state.maxCheckRetries}
-                busy={!!busy} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)} onAddModel={() => setModelEditor("new")} onEditCustomBlock={setCustomBlockEditor} />
-               : <fieldset disabled={!!busy} className={s.fieldset} aria-label="Pipeline details">
-                <span className={s.eyebrow}>PIPELINE DETAILS</span>
-                <Field label="Description" hint="One or two sentences on what this pipeline does and when to use it. Agents read this to choose a pipeline, and search uses it.">
-                  <textarea rows={3} maxLength={PIPELINE_TEXT_LIMITS.description} placeholder="e.g. Turns a topic or outline into a 10-slide presentation (PPTX)." value={activePipeline?.description ?? ""} onChange={(e) => updatePipelineDetails({ description: e.target.value })} />
-                </Field>
-                <Field label="Example input" hint="A typical input. Agents shape their input like this; people see what to send.">
-                  <textarea rows={4} maxLength={PIPELINE_TEXT_LIMITS.exampleInput} placeholder="e.g. Q3 results for the sales team: revenue up 12%, two new regions, hiring plan." value={activePipeline?.exampleInput ?? ""} onChange={(e) => updatePipelineDetails({ exampleInput: e.target.value })} />
-                </Field>
-                <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>
-              </fieldset>}
-              {selectedWorkerInputs.length > 0 && <section className={s.workerInputs} aria-label="Worker input">
-                <div className={s.sectionTitle}>Worker input <span>{busy === "chat" ? "LIVE" : "LAST RUN"}</span></div>
-                <small>Last {WORKER_INPUT_HISTORY} requests per worker, kept in page memory for this run. Inputs can contain private conversation text.</small>
-                {selectedWorkerInputs.map((entry, index) => <div key={`${index}:${entry.branchId ?? "1"}`} className={s.workerInputEntry}>
-                  <strong>Assignment {index + 1}{entry.branchId ? ` · branch ${entry.branchId}` : ""}</strong>
-                  <pre>{entry.assignment}</pre>
-                  <details><summary>Full request prepared for worker</summary>{entry.messages.map((message, messageIndex) => <div key={messageIndex}><strong>{message.role === "system" ? "System instructions" : message.role === "user" ? "User input (task and original input)" : message.role}</strong><pre>{message.content}</pre></div>)}</details>
-                </div>)}
-              </section>}
-              {selectedOutput !== undefined && <div className={s.stepOutput}><div className={s.sectionTitle}>Step output</div><pre>{selectedOutput || "(empty)"}</pre></div>}
-              <div className={s.validation}><span className={s.sectionTitle}>Graph check</span>{graphErrors.length ? graphErrors.map((item) => <p key={item}>{item}</p>) : <p className={s.valid}>Connected and ready to run.</p>}<small>Only connected blocks execute. Conditions and Checks follow one branch. Check fail edges can loop back; retries are bounded by the Settings limit.</small></div>
-            </> : conversation ? <>
-              <fieldset disabled={!!busy} className={s.fieldset}>
-                <Field label="Conversation title"><input value={conversation.title} maxLength={100} onChange={(e) => updateConversation({ title: e.target.value })} /></Field>
-                <Field label="System prompt" hint="Sent at the start of each request in this conversation."><textarea value={conversation.system} maxLength={LIMITS.templateChars} rows={6} placeholder="How should the model respond?" onChange={(e) => updateConversation({ system: e.target.value })} /></Field>
-                <Field label="Recent messages to include" hint={`${Math.max(0, conversation.messages.length - conversation.historyLimit)} older messages excluded from the next request. Logs are kept.`}><input type="number" min={1} max={200} value={conversation.historyLimit} onChange={(e) => updateConversation({ historyLimit: Math.max(1, Math.min(200, Number(e.target.value) || 1)) })} /></Field>
-              </fieldset>
-              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#e5484d" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Pipeline steps may add context at runtime, so each call is checked again.` : "Includes your unsent draft."} Older messages are excluded when needed and remain in the chat log. Estimates are approximate.</small></div>
-              <button className={s.ghostButton} onClick={() => setShowContext(!showContext)}>{showContext ? "Hide" : "Inspect"} request context</button>
-              {showContext && <div className={s.contextPreview}>{chatUsesPipeline ? <>
-                {conversation.system.trim() && <details><summary>Conversation instructions</summary><pre>{conversation.system}</pre></details>}
-                  {chatPipelineModels.map(({ node, prompt, role }, index) => <details key={`${node.id}-${role}-${index}`}><summary>{node.label} · {role}</summary><pre>{[conversation.system.trim(), prompt].filter(Boolean).join("\n\n") || (role === "Coordinator" ? "Plans a worker team from the task at runtime." : role === "Worker model" ? "Worker role and assignment are generated by the coordinator at runtime." : "No system instructions")}</pre></details>)}
-                <details open><summary>Pipeline input &middot; ~{estimateTokens([{ role: "user", content: pipelineInput }]).toLocaleString()} tokens</summary><pre>{pipelineInput}</pre></details>
-              </> : nextContext.map((m, i) => <details key={i}><summary>{m.role} &middot; ~{estimateTokens([m]).toLocaleString()} tokens</summary><pre>{m.content}</pre></details>)}{context.length === 0 && !draft && <p className={s.emptyNote}>No context yet.</p>}</div>}
-            </> : <p className={s.emptyNote}>Create a conversation to configure its system prompt and inspect context.</p>}
+            {tab === "pipeline" ? <PipelineInspector node={selectedNode} customBlock={selectedCustomBlock} state={state} activePipeline={activePipeline} busy={!!busy} running={busy === "chat"}
+              changeGraph={changeGraph} onDeselect={() => setSelectedId(null)} onAddModel={() => setModelEditor("new")} onEditCustomBlock={setCustomBlockEditor}
+              onDetailsChange={updatePipelineDetails} workerInputs={selectedWorkerInputs} output={selectedOutput} graphErrors={graphErrors} />
+            : conversation ? <ChatContextInspector conversation={conversation} state={state} busy={!!busy} onChange={updateConversation} contextTokens={contextTokens} contextRatio={contextRatio}
+              outputTokens={chatOutputTokens} contextWindow={chatWindow} usesPipeline={chatUsesPipeline} pipeline={chatPipeline} pipelineModels={chatPipelineModels}
+              pipelineInput={pipelineInput} nextContext={nextContext} hasContext={context.length > 0} draft={draft} showContext={showContext} onToggleContext={() => setShowContext(!showContext)} />
+            : <p className={s.emptyNote}>Create a conversation to configure its system prompt and inspect context.</p>}
           </div>
         </aside>}
       </div>
