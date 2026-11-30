@@ -341,6 +341,23 @@
   .customBlockHint { font-size: 9px; }
   .customBlockAdd { gap: 6px; }
   .customBlockAdd strong { font-size: 10px; }
+  /* Page toolbars stack on phones: title first, then actions or run controls, all within the width. */
+  .pageToolbar { flex-wrap: wrap; align-items: flex-start; min-height: 0; }
+  .pageToolbar > div:first-child { flex: 1 1 100%; min-width: 0; }
+  .pageToolbar h1 { max-width: 100%; }
+  .pipelineName { width: 100%; }
+  .pipelineDescription { max-width: 100%; }
+  .toolbarActions { width: 100%; max-width: none; justify-content: flex-start; }
+  .toolbarActions button { font-size: 12px !important; padding: 8px 12px; min-height: 38px; }
+  .chatExecution { width: 100%; flex-wrap: wrap; align-items: flex-end; }
+  .chatExecution label { max-width: none; flex: 1 1 140px; }
+  .modelSelect { max-width: none; width: 100%; }
+  /* Comfortable touch targets for small controls. */
+  .tabClose, .starButton { min-width: 36px; min-height: 36px; }
+  .pipelineTab > button:first-child { min-height: 38px; }
+  .pipelineSearch input, .pipelineSearch button { height: 36px; }
+  .pipelineSearch button { width: 36px; }
+  .pipelineListActions button { min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) { .studio *, .studio *::before, .studio *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 
