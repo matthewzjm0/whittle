@@ -18,6 +18,7 @@ import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
 import { ArtifactPanel } from "./ArtifactPanel";
+import { RunHistory } from "./RunHistory";
 import { saveArtifact } from "./artifact-state";
 import { extractHtmlDocument } from "./html-preview";
 import type { GeneratedPipeline } from "./pipeline-generator";
@@ -81,7 +82,7 @@ export function PipelineStudio() {
   const runMetrics = useRunStats();
   const [state, setState] = useState(initialState);
   const [ready, setReady] = useState(false);
-  const [tab, setTab] = useState<"pipeline" | "chat" | "settings">("chat");
+  const [tab, setTab] = useState<"pipeline" | "chat" | "runs" | "settings">("chat");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -135,7 +136,7 @@ export function PipelineStudio() {
     setReady(true);
     // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
     const requested = new URLSearchParams(window.location.search).get("tab");
-    if (requested === "pipeline" || requested === "chat" || requested === "settings") setTab(requested);
+    if (requested === "pipeline" || requested === "chat" || requested === "runs" || requested === "settings") setTab(requested);
     return () => requestRef.current?.abort();
   }, []);
 
@@ -883,6 +884,7 @@ export function PipelineStudio() {
         <nav className={s.tabs} aria-label="Studio views">
           <button className={tab === "chat" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("chat"); setError(""); }}>Chat</button>
           <button className={tab === "pipeline" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("pipeline"); setError(""); }}>Pipelines</button>
+          <button className={tab === "runs" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("runs"); setError(""); }}>Runs</button>
           <button className={tab === "settings" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("settings"); setError(""); }}>Settings</button>
         </nav>
         <div className={s.headerActions}>
@@ -896,7 +898,7 @@ export function PipelineStudio() {
         {sidebarOpen && <button className={s.scrim} aria-label="Close library" onClick={() => setSidebarOpen(false)} />}
         <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
-          {tab === "settings" && <p className={s.sidebarHint}>Settings apply to runs in this workspace.</p>}
+          {(tab === "settings" || tab === "runs") && <p className={s.sidebarHint}>{tab === "runs" ? "Run history is kept by the server, so it is shared by every browser that opens this Whittle server." : "Settings apply to runs in this workspace."}</p>}
           {tab === "pipeline" ? <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
             <BlueprintGallery models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onCreate={(pipeline) => {
@@ -931,7 +933,7 @@ export function PipelineStudio() {
               {state.customBlocks.length === 0 && <p className={s.emptyNote}>No custom steps yet. Create a model, text, math, HTTP, or cost block.</p>}
               <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.customBlocks.length >= 64} onClick={() => setCustomBlockEditor("new")}>+ Create custom block</button>
             </div>
-          </> : tab === "settings" ? null : <>
+          </> : tab === "settings" || tab === "runs" ? null : <>
             <button className={s.newChat} disabled={!!busy || !ready} onClick={createConversation}>+ New conversation</button>
             <input className={s.search} aria-label="Search conversations" placeholder="Search conversations..." value={search} onChange={(e) => setSearch(e.target.value)} />
             <div className={s.conversationList}>
@@ -960,7 +962,13 @@ export function PipelineStudio() {
         </aside>
 
         <main className={s.main}>
-          {tab === "settings" ? <>
+          {tab === "runs" ? <>
+            <div className={s.pageToolbar}>
+              <div><span className={s.eyebrow}>BACKGROUND RUNS</span><h1>Run history</h1></div>
+            </div>
+            <RunHistory hasConversation={(id) => state.conversations.some((c) => c.id === id)}
+              onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
+          </> : tab === "settings" ? <>
             <div className={s.pageToolbar}>
               <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
             </div>
@@ -1046,7 +1054,7 @@ export function PipelineStudio() {
         {inspectorOpen && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
-            {tab === "settings" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
+            {tab === "settings" || tab === "runs" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
               {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
                 <span className={s.eyebrow}>{selectedNode.type === "delegated" ? "MODEL" : selectedNode.type.toUpperCase()} BLOCK</span>
                 <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>

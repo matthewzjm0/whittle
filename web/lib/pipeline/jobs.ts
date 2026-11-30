@@ -35,6 +35,8 @@ export type RunSummary = {
   budget: RunBudget;
   spend: BudgetSpend;
   output?: string;
+  /** Set in lists when output was cut to a preview. */
+  outputTruncated?: boolean;
   error?: string;
   usage?: TokenUsage;
   eventCount: number;
@@ -77,6 +79,7 @@ export const RUN_LIMITS = {
   /** Events returned per status poll. */
   eventsPerPoll: 200,
   inputPreviewChars: 280,
+  listOutputChars: 600,
   labelChars: 128,
   webhookOutputChars: 2000,
   persistDebounceMs: 1500,
@@ -209,8 +212,14 @@ export class RunManager {
     return this.loaded;
   }
 
+  /** Newest first. Outputs are cut to a preview; fetch one run for its full output. */
   list(): RunSummary[] {
-    return [...this.records.values()].sort((a, b) => b.createdAt - a.createdAt).map(summarize);
+    return [...this.records.values()].sort((a, b) => b.createdAt - a.createdAt).map((record) => {
+      const summary = summarize(record);
+      return summary.output !== undefined && summary.output.length > RUN_LIMITS.listOutputChars
+        ? { ...summary, output: summary.output.slice(0, RUN_LIMITS.listOutputChars), outputTruncated: true }
+        : summary;
+    });
   }
 
   get(id: string, after = 0): { run: RunSummary; events: RunEvent[]; input: string } | undefined {

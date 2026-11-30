@@ -101,3 +101,23 @@ test("a real background run on the server delivers the pipeline output", async (
   await expect(page.getByText("Response received.")).toBeVisible();
   await expect.poll(() => pendingRun(page)).toBeNull();
 });
+
+test("the Runs tab lists server run history with output, and runs can be deleted", async ({ page }) => {
+  await page.addInitScript(([storageKey, value]) => localStorage.setItem(storageKey as string, JSON.stringify(value)), [key, pipelineState()] as const);
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("History check message");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await expect(page.getByText("Response received.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Runs", exact: true }).click();
+  const history = page.getByRole("region", { name: "Run history" });
+  const run = history.getByRole("listitem").filter({ hasText: "History check message" }).first();
+  await expect(run).toContainText("Completed");
+  await expect(run).toContainText("Untitled pipeline");
+  await run.getByRole("button", { expanded: false }).click();
+  await expect(run.getByLabel("Run output")).toContainText("History check message");
+  await expect(run.getByRole("button", { name: "Open conversation" })).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await run.getByRole("button", { name: "Delete" }).click();
+  await expect(history.getByRole("listitem").filter({ hasText: "History check message" })).toHaveCount(0);
+});
