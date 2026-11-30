@@ -28,7 +28,7 @@ import {
 import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, RUN_SETTING_LIMITS, serializeState, STORAGE_KEY } from "./studio-state";
 import { fitChatContext } from "./fit-chat-context";
 import { MathText } from "./math-text";
-import { createPipelineFile, importPipelineFile, pipelineFileName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
+import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
 import { BackgroundRunError, followBackgroundRun, notifyRunFinished, runBudgetFromSettings, startBackgroundRun, stopBackgroundRun } from "./background-run";
 import type { ChatMessage, Conversation, PendingRun, SavedPipeline, StudioState } from "./studio-state";
 import s from "./studio.module.css";
@@ -119,6 +119,8 @@ export function PipelineStudio() {
   const endRef = useRef<HTMLDivElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
   const pipelineImportRef = useRef<HTMLInputElement>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
   const unparsedStorageRef = useRef<string | null>(null);
@@ -373,11 +375,54 @@ export function PipelineStudio() {
     setStatus(source ? `Created a copy of "${source.name}".` : "Created a new pipeline.");
   }
 
+  function pipelineFileText(): string {
+    const secrets = [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : []);
+    return createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph }, state.models, state.customBlocks, secrets);
+  }
+
+  /** Copies a readable Markdown version (steps, wiring, models, plus the importable data block) to share as text. */
+  async function copyPipelineAsText() {
+    if (!activePipeline) return;
+    let markdown: string;
+    try { markdown = createPipelineMarkdown(pipelineFileText()); }
+    catch (e) { setError(e instanceof Error ? e.message : "Unable to share this pipeline."); return; }
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setError("");
+      setStatus(`Copied "${state.pipelineName.trim() || "Untitled pipeline"}" as text. Paste it anywhere; whoever receives it can use Paste pipeline in Whittle. API keys are not included.`);
+    } catch {
+      // Clipboard can be blocked (permissions, insecure origin): fall back to a .md download.
+      const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url; link.download = pipelineMarkdownName(state.pipelineName); link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setStatus("Clipboard unavailable, so the shareable text was downloaded as a .md file instead.");
+    }
+  }
+
+  function importPipelineText(text: string) {
+    if (busy) return;
+    try {
+      const result = importPipelineFile(text, state);
+      clearUndo();
+      setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
+        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input }));
+      setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
+      setPasteOpen(false); setPasteText("");
+      const added = [
+        result.addedModels.length ? `Added ${result.addedModels.length} model${result.addedModels.length === 1 ? "" : "s"} without API keys (${result.addedModels.join(", ")}); add keys before running.` : "",
+        result.addedBlocks.length ? `Added ${result.addedBlocks.length} custom block${result.addedBlocks.length === 1 ? "" : "s"}.` : "",
+      ].filter(Boolean).join(" ");
+      setStatus(`Imported "${result.pipeline.name}". Review it and click Save before running it in Chat.${added ? ` ${added}` : ""}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to import this pipeline.");
+    }
+  }
+
   function exportPipeline() {
     if (!activePipeline) return;
     try {
-      const secrets = [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : []);
-      const text = createPipelineFile({ name: state.pipelineName, input: state.input, graph: state.graph }, state.models, state.customBlocks, secrets);
+      const text = pipelineFileText();
       const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
       const link = document.createElement("a");
       link.href = url;
@@ -393,21 +438,8 @@ export function PipelineStudio() {
 
   async function importPipeline(file: File | undefined) {
     if (!file || busy) return;
-    try {
-      if (file.size > PIPELINE_FILE_MAX_CHARS * 4) throw new Error("Pipeline file is larger than 2 MiB.");
-      const result = importPipelineFile(await file.text(), state);
-      clearUndo();
-      setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
-        activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input }));
-      setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
-      const added = [
-        result.addedModels.length ? `Added ${result.addedModels.length} model${result.addedModels.length === 1 ? "" : "s"} without API keys (${result.addedModels.join(", ")}); add keys before running.` : "",
-        result.addedBlocks.length ? `Added ${result.addedBlocks.length} custom block${result.addedBlocks.length === 1 ? "" : "s"}.` : "",
-      ].filter(Boolean).join(" ");
-      setStatus(`Imported "${result.pipeline.name}". Review it and click Save before running it in Chat.${added ? ` ${added}` : ""}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to import this pipeline file.");
-    }
+    if (file.size > PIPELINE_FILE_MAX_CHARS * 4) { setError("Pipeline file is larger than 2 MiB."); return; }
+    importPipelineText(await file.text());
   }
 
   function addGeneratedPipeline(pipeline: GeneratedPipeline): boolean {
@@ -940,8 +972,13 @@ export function PipelineStudio() {
                  <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "delegated").length} delegated &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
               </button>)}</div>
               <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json file">Import pipeline</button></div>
-              <input ref={pipelineImportRef} type="file" accept=".json,application/json" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importPipeline(file); }} />
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready} onClick={exportPipeline} title="Download this pipeline as a .whittle.json file. API keys are not included.">Export pipeline</button><button disabled={!!busy || generatingPipeline || !ready} onClick={() => void copyPipelineAsText()} title="Copy a readable Markdown version to paste into a chat, email or note. API keys are not included.">Copy as text</button></div>
+              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => pipelineImportRef.current?.click()} title="Add a pipeline from a .whittle.json, .md or .txt file">Import pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} aria-expanded={pasteOpen} onClick={() => setPasteOpen((open) => !open)} title="Paste a shared pipeline (text or JSON)">Paste pipeline</button></div>
+              {pasteOpen && <div className={s.pastePanel}>
+                <textarea aria-label="Shared pipeline text" placeholder="Paste a shared Whittle pipeline (the whole message, or just its JSON)" value={pasteText} maxLength={PIPELINE_FILE_MAX_CHARS} onChange={(e) => setPasteText(e.target.value)} rows={5} />
+                <div className={s.pipelineListActions}><button disabled={!pasteText.trim() || !!busy} onClick={() => importPipelineText(pasteText)}>Import pasted pipeline</button><button onClick={() => { setPasteOpen(false); setPasteText(""); }}>Cancel</button></div>
+              </div>}
+              <input ref={pipelineImportRef} type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" hidden aria-label="Import pipeline file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importPipeline(file); }} />
             </div>
             <p className={s.sidebarHint}>Click to add. Drag onto the canvas to place.</p>
             <div className={s.blockList}>{BLOCKS.map((block) => <button key={block.type} className={s.paletteItem} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline}

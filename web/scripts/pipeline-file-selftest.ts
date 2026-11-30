@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { CustomBlockDefinition, PipelineGraph, StudioModel } from "../lib/pipeline";
-import { createPipelineFile, importPipelineFile, parsePipelineFile, pipelineFileName, PipelineFileError } from "../components/pipeline/pipeline-file";
+import { createPipelineFile, createPipelineMarkdown, importPipelineFile, parsePipelineFile, pipelineFileName, PipelineFileError } from "../components/pipeline/pipeline-file";
 import { initialState } from "../components/pipeline/studio-state";
 
 const model = (id: string, name = id, extra: Partial<StudioModel> = {}): StudioModel => ({
@@ -85,6 +85,25 @@ export function registerPipelineFileTests(test: (name: string, run: () => void |
     assert.equal(result.models.find((m) => m.id === writeNode.modelId)?.model, "vendor/writer");
     assert.notEqual(fetchNode.customBlockId, "b-fetch");
     assert.equal(result.models.find((m) => m.id === "m-writer")?.name, "different");
+  });
+
+  test("shared Markdown text describes the pipeline and imports back exactly", () => {
+    const markdown = createPipelineMarkdown(exported());
+    assert.match(markdown, /^# Whittle pipeline: Daily brief/);
+    assert.match(markdown, /\*\*Write\*\* \(Model\)/);
+    assert.match(markdown, /Model: writer \(`vendor\/writer`\)/);
+    assert.match(markdown, /Next: Fetch/);
+    assert.match(markdown, /> Write it\./);
+    assert.ok(!markdown.includes("apiKey") && !markdown.includes("sk-or-v1"));
+    const fromText = importPipelineFile(markdown, initialState());
+    const fromJson = importPipelineFile(exported(), initialState());
+    assert.deepEqual(fromText.pipeline.graph, fromJson.pipeline.graph);
+    // Surrounding chat text and a re-labelled json fence still import.
+    const chat = `hey, try my pipeline:\n\n${markdown}\n\nthanks!`;
+    assert.equal(importPipelineFile(chat, initialState()).pipeline.name, "Daily brief");
+    const relabelled = "Here:\n```json\n" + exported() + "\n```";
+    assert.equal(importPipelineFile(relabelled, initialState()).pipeline.name, "Daily brief");
+    assert.throws(() => importPipelineFile("# Just notes\nno pipeline here", initialState()), PipelineFileError);
   });
 
   test("pipeline import rejects malformed or foreign files and strips unknown fields", () => {

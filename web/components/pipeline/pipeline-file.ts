@@ -81,6 +81,90 @@ export function createPipelineFile(
   return text;
 }
 
+export const PIPELINE_FENCE = "whittle-pipeline";
+
+/**
+ * Accepts either the raw JSON file or shared text (Markdown, a chat message, a .txt) that contains a
+ * ```whittle-pipeline fenced block. Anything around the block is ignored, so a pasted message works as is.
+ */
+export function extractPipelineJson(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) return trimmed;
+  const fence = /(`{3,}|~{3,})[ \t]*whittle-pipeline[^\n]*\n([\s\S]*?)\n[ \t]*\1/i.exec(text);
+  if (fence) return fence[2];
+  // A plain ```json block holding a Whittle file (for example after an editor re-labelled the fence).
+  for (const match of text.matchAll(/(`{3,})[ \t]*json[^\n]*\n([\s\S]*?)\n[ \t]*\1/gi)) {
+    if (match[2].includes(`"${PIPELINE_FILE_FORMAT}"`)) return match[2];
+  }
+  return trimmed;
+}
+
+const NODE_KIND: Record<PipelineNode["type"], string> = {
+  start: "Start", model: "Model", agent: "Agent", delegated: "Team (legacy)", custom: "Custom block",
+  condition: "Condition", check: "Check", variable: "Set variable", output: "Output",
+};
+
+function quote(text: string, max = 600): string {
+  const clipped = text.length > max ? `${text.slice(0, max)}…` : text;
+  return clipped.split("\n").map((line) => `   > ${line}`).join("\n");
+}
+
+/**
+ * A shareable, human-readable version of a pipeline file: a Markdown summary of the steps, wiring and
+ * required models, followed by the exact data in a ```whittle-pipeline block that Whittle imports.
+ * Built from the already-checked JSON text, so it carries no API keys.
+ */
+export function createPipelineMarkdown(fileText: string): string {
+  const file = JSON.parse(fileText) as PipelineFile;
+  const { graph } = file.pipeline;
+  const labels = new Map(graph.nodes.map((node) => [node.id, node.label || NODE_KIND[node.type]]));
+  const models = new Map(file.models.map((model) => [model.id, model]));
+  const blocks = new Map(file.customBlocks.map((block) => [block.id, block]));
+  const steps = graph.nodes.map((node, index) => {
+    const lines = [`${index + 1}. **${labels.get(node.id)}** (${NODE_KIND[node.type]}${node.modelMode && node.modelMode !== "single" ? `, ${node.modelMode}` : ""})`];
+    const model = node.modelId ? models.get(node.modelId) : undefined;
+    if (model) lines.push(`   - Model: ${model.name} (\`${model.model}\`)`);
+    const block = node.customBlockId ? blocks.get(node.customBlockId) : undefined;
+    if (block) lines.push(`   - Custom block: ${block.name} (${block.action.kind}${block.action.kind === "http" ? ` ${block.action.method} ${block.action.url}` : ""})`);
+    if (node.condition || node.checkOperator) lines.push(`   - Test: ${node.condition ?? node.checkOperator}${node.value ? ` "${node.value}"` : ""}`);
+    if (node.variable) lines.push(`   - Variable: ${node.variable}`);
+    const next = graph.edges.filter((edge) => edge.from === node.id)
+      .map((edge) => `${edge.port === "out" ? "" : `${edge.port}: `}${labels.get(edge.to)}`);
+    if (next.length) lines.push(`   - Next: ${next.join(", ")}`);
+    if (node.prompt?.trim()) lines.push("   - Instructions:", quote(node.prompt.trim()));
+    return lines.join("\n");
+  });
+  const needed = file.models.map((model) => {
+    let host = model.baseUrl;
+    try { host = new URL(model.baseUrl).host; } catch { /* keep as written */ }
+    return `- ${model.name}: \`${model.model}\` at ${host}`;
+  });
+  return [
+    `# Whittle pipeline: ${file.pipeline.name}`,
+    "",
+    "Shared from Whittle. To use it, open Whittle → Pipelines → **Paste pipeline** and paste this whole text, or import the file. API keys are not included; add your own for the models below.",
+    "",
+    "## Steps",
+    "",
+    ...steps,
+    "",
+    ...(needed.length ? ["## Models needed", "", ...needed, ""] : []),
+    ...(file.customBlocks.length ? ["## Custom blocks", "", ...file.customBlocks.map((block) => `- ${block.name} (${block.action.kind})`), ""] : []),
+    "## Pipeline data",
+    "",
+    "Keep this block intact; Whittle reads it when you paste or import.",
+    "",
+    "```" + PIPELINE_FENCE,
+    fileText,
+    "```",
+    "",
+  ].join("\n");
+}
+
+export function pipelineMarkdownName(name: string): string {
+  return pipelineFileName(name).replace(/\.json$/, ".md");
+}
+
 export function pipelineFileName(name: string): string {
   const base = name.trim().replace(/[^\w.-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 80) || "pipeline";
   return `${base}.whittle.json`;
@@ -149,7 +233,7 @@ export type ParsedPipelineFile = {
 export function parsePipelineFile(text: string): ParsedPipelineFile {
   if (text.length > PIPELINE_FILE_MAX_CHARS) throw new PipelineFileError("Pipeline file is larger than 2 MiB.");
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { throw new PipelineFileError("This file is not valid JSON."); }
+  try { parsed = JSON.parse(extractPipelineJson(text)); } catch { throw new PipelineFileError("This file is not valid JSON."); }
   if (!record(parsed) || parsed.format !== PIPELINE_FILE_FORMAT) throw new PipelineFileError("This is not a Whittle pipeline file.");
   if (parsed.version !== PIPELINE_FILE_VERSION) throw new PipelineFileError(`Unsupported pipeline file version: ${String(parsed.version)}.`);
   const { pipeline } = parsed;
