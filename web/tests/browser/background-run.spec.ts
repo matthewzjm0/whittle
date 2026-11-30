@@ -231,3 +231,59 @@ test("the Runs tab marks interrupted runs resumable and resumes them into their 
   server.finish();
   await expect(page.getByText("Resumed result", { exact: true })).toBeVisible();
 });
+
+test("Stop pressed while the run is still starting stops it once the server knows it, without a false error", async ({ page }) => {
+  await page.addInitScript(([storageKey, value]) => localStorage.setItem(storageKey as string, JSON.stringify(value)), [key, pipelineState()] as const);
+  const calls: Array<Record<string, unknown>> = [];
+  let releaseStart: () => void = () => {};
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  let stopped = false;
+  await page.route("**/api/pipeline", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    calls.push(body);
+    if (body.mode === "run-start") { await startGate; await route.fulfill({ json: { run: { ...baseRun, id: body.runId, status: "running" } } }); return; }
+    // Before the start answers, the server does not know the run: a stop would fail.
+    if (body.mode === "run-stop") { stopped = true; await route.fulfill({ json: { stopped: true } }); return; }
+    if (body.mode === "run-status") {
+      await route.fulfill({ json: stopped
+        ? { run: { ...baseRun, status: "stopped", stoppedBy: "user", error: "Stopped by user.", eventCount: 1 }, events: Number(body.after ?? 0) >= 1 ? [] : [{ type: "error", error: "Request cancelled.", seq: 1, at: 1 }] }
+        : { run: { ...baseRun, status: "running" }, events: [] } });
+      return;
+    }
+    await route.fulfill({ status: 400, json: { error: "unexpected" } });
+  });
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("Long job");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await expect.poll(() => calls.some((call) => call.mode === "run-start")).toBe(true);
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.waitForTimeout(300);
+  expect(calls.some((call) => call.mode === "run-stop"), "no stop before the start answered").toBe(false);
+  releaseStart();
+  await expect.poll(() => calls.some((call) => call.mode === "run-stop")).toBe(true);
+  await expect(page.getByText("Response stopped. You can retry the last message.").first()).toBeVisible();
+  await expect(page.getByText(/could not be stopped/)).toHaveCount(0);
+});
+
+test("a run the server accepted is still followed when the start reply is lost", async ({ page }) => {
+  await page.addInitScript(([storageKey, value]) => localStorage.setItem(storageKey as string, JSON.stringify(value)), [key, pipelineState()] as const);
+  let polls = 0;
+  await page.route("**/api/pipeline", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    // The server accepted the run, but the connection dropped before the reply arrived.
+    if (body.mode === "run-start") { await route.abort("connectionreset"); return; }
+    if (body.mode === "run-status") {
+      polls += 1;
+      await route.fulfill({ json: polls < 3
+        ? { run: { ...baseRun, status: "running" }, events: [] }
+        : { run: { ...baseRun, status: "completed", output: "Recovered reply", eventCount: 1 }, events: Number(body.after ?? 0) >= 1 ? [] : [{ type: "complete", output: "Recovered reply", seq: 1, at: 1 }] } });
+      return;
+    }
+    await route.fulfill({ status: 400, json: { error: "unexpected" } });
+  });
+  await page.goto("/builder?tab=chat");
+  await page.getByRole("textbox", { name: "Message" }).fill("Plan the week");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await expect(page.getByText("Recovered reply", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => pendingRun(page)).toBeNull();
+});

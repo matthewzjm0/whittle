@@ -49,6 +49,10 @@ type BackgroundRunOptions = {
  */
 export function useBackgroundRuns({ state, stateRef, setState, ready, busy, runMetrics, requestRef, backgroundRunRef, userStoppedRef, updateConversation,
   setBusy, setStatus, setError, setTab, setActiveNodeId, setNodeStatuses, setOutputs, setWorkerInputs, setWorkerInputPipelineId, setArtifactPanelOpen }: BackgroundRunOptions) {
+  // The background run whose start request has not answered yet. Stop waits for it: the server does not know the run
+  // until then, and runPipelineInBackground stops it as soon as the start returns.
+  const startingRunRef = useRef<string | null>(null);
+
   function settleRunningNodes(status: "failed" | "stopped") {
     runMetrics.finish(status);
     setNodeStatuses((previous) => {
@@ -64,6 +68,7 @@ export function useBackgroundRuns({ state, stateRef, setState, ready, busy, runM
     if (runId) {
       // Keep following: the server reports the run as stopped, or delivers it if it had already finished.
       setStatus("Stopping the background run...");
+      if (startingRunRef.current === runId) return;
       void stopBackgroundRun(runId).catch(() => setError("The background run could not be stopped. It may still be running on the server; try Stop again or use the Runs tab."));
       return;
     }
@@ -185,7 +190,18 @@ export function useBackgroundRuns({ state, stateRef, setState, ready, busy, runM
     backgroundRunRef.current = runId;
     const pendingRun: PendingRun = { runId, startedAt: wallClock(), pipelineName: pipeline.name.slice(0, 128) };
     updateConversation({ pendingRun }, conversationId);
-    await startBackgroundRun(backgroundRunBody(state, { graph, customBlocks, input, maxOutputTokens }, { runId, pipeline, conversationId }));
+    startingRunRef.current = runId;
+    try {
+      await startBackgroundRun(backgroundRunBody(state, { graph, customBlocks, input, maxOutputTokens }, { runId, pipeline, conversationId }));
+    } catch (error) {
+      // A refusal from the server (an HTTP error) means no run exists. A lost connection is ambiguous: the server may
+      // have accepted the run before the reply was lost, so look for it before giving up on the reply.
+      if (error instanceof BackgroundRunError && error.status > 0) throw error;
+      try { await getBackgroundRun(runId, 0, controller.signal); }
+      catch { throw error; }
+    } finally {
+      if (startingRunRef.current === runId) startingRunRef.current = null;
+    }
     if (userStoppedRef.current) void stopBackgroundRun(runId).catch(() => {});
     else setStatus(`Running "${pipeline.name}" in the background. You can close this tab; the reply will be here when you come back.`);
     return followRunToResult(runId, graph, controller, conversationId);
