@@ -295,4 +295,46 @@ export function registerReviewTwoTests(test: Test) {
     assert.equal(zipUncompressedSize(new TextEncoder().encode("not a zip at all")), undefined);
     assert.equal(zipUncompressedSize(bytes.slice(0, bytes.length - 30)), undefined, "a truncated directory is refused");
   });
+
+  test("review 2 follow-up: a retry that re-enters a join through one branch reuses the other branch's output", async () => {
+    const node = (id: string, type: PipelineNode["type"], extra: Partial<PipelineNode> = {}): PipelineNode => ({ id, type, x: 0, y: 0, label: id, ...extra });
+    const model: StudioModel = { id: "m", name: "M", model: "x", baseUrl: "https://api.example.com/v1", contextWindow: 100_000 };
+    const graph: PipelineGraph = {
+      nodes: [node("start", "start"), node("P", "model", { modelId: "m", prompt: "P" }), node("M1", "model", { modelId: "m", prompt: "M1" }),
+        node("M2", "model", { modelId: "m", prompt: "M2" }), node("J", "model", { modelId: "m", prompt: "J" }),
+        node("C", "check", { checkOperator: "contains", value: "M1 attempt 2", checkRetries: 2 }), node("out", "output")],
+      edges: ([["start", "P", "out"], ["P", "M1", "out"], ["P", "M2", "out"], ["M1", "J", "out"], ["M2", "J", "out"], ["J", "C", "out"],
+        ["C", "out", "pass"], ["C", "M1", "fail"]] as const).map(([from, to, port], index) => ({ id: `e${index}`, from, to, port })),
+    };
+    const run = async (resumeFrom?: unknown) => {
+      const counts = new Map<string, number>();
+      const joinInputs: string[] = [];
+      const checkpoints: unknown[] = [];
+      const complete: Complete = async (_model, messages) => {
+        const system = messages.find((message) => message.role === "system")?.content ?? "";
+        const count = (counts.get(system) ?? 0) + 1;
+        counts.set(system, count);
+        if (system === "J") { joinInputs.push(messages.at(-1)!.content); return { text: messages.at(-1)!.content, usage: { input: 1, output: 1 } }; }
+        return { text: `${system} attempt ${count}`, usage: { input: 1, output: 1 } };
+      };
+      const events: PipelineEvent[] = [];
+      for await (const event of runPipeline({
+        graph, models: [model], input: "in", maxOutputTokens: 16, complete, maxCheckRetries: 2,
+        onCheckpoint: (checkpoint) => checkpoints.push(JSON.parse(JSON.stringify(checkpoint))),
+        ...(resumeFrom ? { resumeFrom: resumeFrom as never } : {}),
+      })) events.push(event);
+      return { last: events.at(-1)!, joinInputs, checkpoints };
+    };
+    const first = await run();
+    assert.equal(first.last.type, "complete", JSON.stringify(first.last));
+    assert.equal(first.joinInputs.length, 2);
+    assert.match(first.joinInputs[1], /M2 attempt 1/, "the branch that did not re-run keeps its earlier output");
+    assert.match(first.joinInputs[1], /M1 attempt 2/);
+    assert.doesNotMatch(first.joinInputs[1], /M1 attempt 1/);
+    // Resuming from a checkpoint taken after the first join still has what the join used.
+    const afterJoin = first.checkpoints.find((checkpoint) => Array.isArray((checkpoint as { joined?: unknown }).joined));
+    assert.ok(afterJoin, "checkpoints carry the join's last inputs");
+    const resumed = await run(afterJoin);
+    assert.equal(resumed.last.type, "complete", JSON.stringify(resumed.last));
+  });
 }

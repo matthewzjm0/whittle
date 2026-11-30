@@ -300,6 +300,8 @@ export async function* runPipeline(options: {
       nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>(), fromLabel: "Start",
     }];
     const joins = restored?.joins ?? new Map<string, JoinArrival[]>();
+    // What each join last ran with, so a retry loop that re-runs only some of its branches can reuse the rest.
+    const joined = restored?.joined ?? new Map<string, JoinArrival[]>();
     const checkFailures = restored?.checkFailures ?? new Map<string, number>();
     const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = restored?.terminalOutputs ?? [];
     let terminalOutputChars = restored?.terminalOutputChars ?? 0;
@@ -311,7 +313,7 @@ export async function* runPipeline(options: {
       if (!options.onCheckpoint || !completedSinceCheckpoint) return;
       completedSinceCheckpoint = false;
       const encoded = encodeCheckpoint({
-        executions, branches, joins, checkFailures, terminalOutputs, terminalOutputChars,
+        executions, branches, joins, joined, checkFailures, terminalOutputs, terminalOutputChars,
         totals: { modelCalls, usageKnown, cost: totalCost, costKnown, ...(totalUsage ? { usage: totalUsage } : {}) },
       });
       // A checkpoint larger than a resume accepts would only fail later: keep the previous one instead, so a resume
@@ -329,6 +331,20 @@ export async function* runPipeline(options: {
         // lenient terminal aggregation for condition-split runs.
         for (const [joinNodeId, arrivals] of joins) {
           const joinNode = nodes.get(joinNodeId)!;
+          const previous = joined.get(joinNodeId);
+          if (joinNode.type !== "output" && previous) {
+            // A retry loop re-entered this join through only some of its branches (a loop that can be entered at more
+            // than one block). The branches that did not run again keep the output the join used last time.
+            const merged = previous.map((item) => arrivals.find((arrival) => arrival.source === item.source) ?? item);
+            for (const arrival of arrivals) if (!merged.includes(arrival)) merged.push(arrival);
+            joins.delete(joinNodeId);
+            joined.set(joinNodeId, merged);
+            branches.push({
+              nodeId: joinNodeId, branchId: arrivals.at(-1)!.branchId, value: joinedSections(merged),
+              variables: mergedVariablesOf(merged), fromLabel: arrivals.at(-1)!.label, forceJoin: true,
+            });
+            continue;
+          }
           if (joinNode.type !== "output") {
             nodeId = joinNodeId;
             throw new PipelineError("join");
@@ -365,6 +381,7 @@ export async function* runPipeline(options: {
         value = joinedSections(buffer);
         variables = mergedVariablesOf(buffer);
         joins.delete(nodeId);
+        joined.set(nodeId, buffer);
       }
       if (!branch.started) yield { type: "node-start", nodeId };
       checkAbort(signal);

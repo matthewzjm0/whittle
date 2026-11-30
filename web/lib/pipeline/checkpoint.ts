@@ -39,6 +39,8 @@ export type SchedulerState = {
   executions: number;
   branches: Branch[];
   joins: Map<string, JoinArrival[]>;
+  /** The inputs each join last ran with: a retry that re-enters only some of its branches reuses the others. */
+  joined?: Map<string, JoinArrival[]>;
   checkFailures: Map<string, number>;
   totals: RunTotals;
   terminalOutputs: TerminalOutput[];
@@ -54,6 +56,7 @@ export type RunCheckpoint = {
   executions: number;
   branches: SerialBranch[];
   joins: Array<[string, SerialArrival[]]>;
+  joined?: Array<[string, SerialArrival[]]>;
   checkFailures: Array<[string, number]>;
   totals: RunTotals;
   terminalOutputs: TerminalOutput[];
@@ -61,6 +64,13 @@ export type RunCheckpoint = {
 };
 
 const entries = (variables: Map<string, string>): Array<[string, string]> => [...variables];
+
+function serialJoins(joins: Map<string, JoinArrival[]>): Array<[string, SerialArrival[]]> {
+  return [...joins].map(([nodeId, arrivals]) => [nodeId, arrivals.map((arrival) => ({
+    branchId: arrival.branchId, label: arrival.label, value: arrival.value, variables: entries(arrival.variables),
+    ...(arrival.source === undefined ? {} : { source: arrival.source }),
+  }))]);
+}
 
 /** Deep-copies live state into plain JSON data (later mutations of the live state do not leak in). */
 export function encodeCheckpoint(state: SchedulerState): RunCheckpoint {
@@ -78,10 +88,8 @@ export function encodeCheckpoint(state: SchedulerState): RunCheckpoint {
       ...(branch.viaBackEdge ? { viaBackEdge: true } : {}),
       ...(branch.forceJoin ? { forceJoin: true } : {}),
     })),
-    joins: [...state.joins].map(([nodeId, arrivals]) => [nodeId, arrivals.map((arrival) => ({
-      branchId: arrival.branchId, label: arrival.label, value: arrival.value, variables: entries(arrival.variables),
-      ...(arrival.source === undefined ? {} : { source: arrival.source }),
-    }))]),
+    joins: serialJoins(state.joins),
+    ...(state.joined?.size ? { joined: serialJoins(state.joined) } : {}),
     checkFailures: [...state.checkFailures],
     totals: { ...state.totals, ...(state.totals.usage ? { usage: { ...state.totals.usage } } : {}) },
     terminalOutputs: state.terminalOutputs.map((item) => ({ ...item })),
@@ -156,7 +164,7 @@ export function decodeCheckpoint(value: unknown, nodeIds: ReadonlySet<string>): 
     return true;
   };
 
-  const raw = plain(value, ["version", "executions", "branches", "joins", "checkFailures", "totals", "terminalOutputs", "terminalOutputChars"],
+  const raw = plain(value, ["version", "executions", "branches", "joins", "joined", "checkFailures", "totals", "terminalOutputs", "terminalOutputChars"],
     ["version", "executions", "branches", "joins", "checkFailures", "totals", "terminalOutputs", "terminalOutputChars"]);
   if (raw.version !== CHECKPOINT_VERSION) fail();
   const executions = int(raw.executions, 1, LIMITS.executionSteps);
@@ -184,23 +192,28 @@ export function decodeCheckpoint(value: unknown, nodeIds: ReadonlySet<string>): 
     return branch;
   });
 
-  if (!Array.isArray(raw.joins) || raw.joins.length > LIMITS.nodes) fail();
-  const joins = new Map<string, JoinArrival[]>();
-  let arrivalCount = 0;
-  for (const item of raw.joins) {
-    if (!Array.isArray(item) || item.length !== 2 || !Array.isArray(item[1]) || item[1].length < 1) fail();
-    const id = node(item[0]);
-    if (joins.has(id)) fail();
-    arrivalCount += item[1].length;
-    if (arrivalCount > LIMITS.executionSteps) fail();
-    joins.set(id, item[1].map((entry: unknown) => {
-      const a = plain(entry, ["branchId", "source", "label", "value", "variables"], ["branchId", "label", "value", "variables"]);
-      return {
-        branchId: branchId(a.branchId), label: str(a.label, LABEL_CHARS), value: str(a.value, LIMITS.textChars), variables: vars(a.variables),
-        ...(a.source === undefined ? {} : { source: node(a.source) }),
-      };
-    }));
-  }
+  const joinList = (list: unknown): Map<string, JoinArrival[]> => {
+    if (!Array.isArray(list) || list.length > LIMITS.nodes) fail();
+    const result = new Map<string, JoinArrival[]>();
+    let arrivalCount = 0;
+    for (const item of list) {
+      if (!Array.isArray(item) || item.length !== 2 || !Array.isArray(item[1]) || item[1].length < 1) fail();
+      const id = node(item[0]);
+      if (result.has(id)) fail();
+      arrivalCount += item[1].length;
+      if (arrivalCount > LIMITS.executionSteps) fail();
+      result.set(id, item[1].map((entry: unknown) => {
+        const a = plain(entry, ["branchId", "source", "label", "value", "variables"], ["branchId", "label", "value", "variables"]);
+        return {
+          branchId: branchId(a.branchId), label: str(a.label, LABEL_CHARS), value: str(a.value, LIMITS.textChars), variables: vars(a.variables),
+          ...(a.source === undefined ? {} : { source: node(a.source) }),
+        };
+      }));
+    }
+    return result;
+  };
+  const joins = joinList(raw.joins);
+  const joined = raw.joined === undefined ? undefined : joinList(raw.joined);
 
   if (!Array.isArray(raw.checkFailures) || raw.checkFailures.length > LIMITS.nodes) fail();
   const checkFailures = new Map<string, number>();
@@ -233,5 +246,5 @@ export function decodeCheckpoint(value: unknown, nodeIds: ReadonlySet<string>): 
   if (terminalOutputs.length === 0 && terminalOutputChars !== 0) fail();
   if (branches.length === 0 && joins.size === 0 && terminalOutputs.length === 0) fail();
 
-  return { executions, branches, joins, checkFailures, totals, terminalOutputs, terminalOutputChars };
+  return { executions, branches, joins, ...(joined?.size ? { joined } : {}), checkFailures, totals, terminalOutputs, terminalOutputChars };
 }
