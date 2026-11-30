@@ -28,7 +28,7 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for setup, checks and pull request ex
 
 ## License
 
-[Apache-2.0](./LICENSE). See [`NOTICE`](./NOTICE). Releases up to and including v0.2.0 were published under MIT.
+[MIT](./LICENSE)
 
 ## Run it on a mini PC
 

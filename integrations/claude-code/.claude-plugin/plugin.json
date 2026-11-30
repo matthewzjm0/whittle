@@ -5,7 +5,7 @@
   "author": {
     "name": "Whittle contributors"
   },
-  "license": "Apache-2.0",
+  "license": "MIT",
   "repository": "https://github.com/matthewzjm0/whittle",
   "keywords": [
     "llm",

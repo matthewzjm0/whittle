@@ -19,12 +19,11 @@
 - **Server mode for a mini PC.** Proxmox/Debian install and update scripts with a systemd service; `WHITTLE_ACCESS_TOKEN` sign-in for the web app and APIs; a network MCP endpoint at `/mcp` (Bearer token) whose runs share the web app's Runs tab; **Publish to agents** puts pipelines into the server's library. Guide: `web/docs/mini-pc.md`.
 - **OpenCode integration** (`integrations/opencode`): install script, the `whittle` skill, and `/whittle` and `/whittle-save` commands, using the same bundled MCP server.
 - **Claude Code plugin** (this repo is a marketplace; now in `integrations/claude-code`): bundled MCP server plus a skill; new `save_pipeline` and `get_pipeline` tools; default pipelines folder `~/.whittle/pipelines`.
-- Root README, CONTRIBUTING, SECURITY, NOTICE and a CI workflow.
+- Root README, CONTRIBUTING, SECURITY and a CI workflow.
 - **Native Anthropic and Google Gemini APIs.** Models can use the Anthropic Messages API or the Gemini generateContent API directly (new `api` model field, new presets in Add model), including model discovery and Agent tool calls. The headless CLI reads `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` then `GOOGLE_API_KEY`. Reasoning effort is not sent to these APIs.
 - **Web search and Fetch page custom blocks.** Web search queries a SearXNG instance (JSON format; same-machine SearXNG needs `PIPELINE_ALLOW_LOOPBACK=true`) or the Brave Search API (memory-only key, `WHITTLE_BLOCK_KEY_<ID>` in the CLI) and outputs numbered results. Fetch page downloads one public HTTPS page (up to 3 redirects, each re-validated and DNS-pinned) and outputs its title, final URL and readable text without running scripts, cut at a configurable length with a note. Both use the same guarded transport as HTTP blocks and make no model calls.
 
 ### Changed
-- Licensed under Apache-2.0 from this release on. v0.1.0 and v0.2.0 remain MIT.
 - Pipeline toolbar: Undo, Reset, Delete pipeline, Save. New and Duplicate live in the sidebar only.
 - Settings page layout, readable sidebar action sizes, updated screenshots, smaller app icons.
 - The web package is named `whittle`.

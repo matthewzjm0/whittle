@@ -60,4 +60,4 @@ Do not open a public issue for a vulnerability. Follow [`SECURITY.md`](./SECURIT
 
 ## Licence
 
-Whittle is licensed under the [Apache License 2.0](./LICENSE). By submitting a contribution you agree that it is licensed under the Apache License 2.0, as described in section 5 of the licence, and that you have the right to submit it.
+Whittle is licensed under the [MIT License](./LICENSE). By submitting a contribution you agree that it is licensed under the MIT License.
