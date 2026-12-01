@@ -127,3 +127,28 @@ export function withRunBudget(complete: Complete, budget: RunBudget, parent?: Ab
     },
   };
 }
+
+/** Default time limit for web app runs that set none (WHITTLE_RUN_MAX_TIME). */
+export const DEFAULT_RUN_MAX_DURATION_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * The time limit a web app run gets when its settings set none: WHITTLE_RUN_MAX_TIME (for example 12h, 90m, 1h30m;
+ * "off" for none), else 12 hours. A forgotten loop then stops on its own instead of running (and spending) for days.
+ */
+export function defaultRunDurationMs(env: Readonly<Record<string, string | undefined>> = process.env): number | undefined {
+  const raw = env.WHITTLE_RUN_MAX_TIME?.trim().toLowerCase();
+  if (!raw) return DEFAULT_RUN_MAX_DURATION_MS;
+  if (raw === "off" || raw === "none" || raw === "0") return undefined;
+  const units: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+  const parts = [...raw.matchAll(/(\d+)(s|m|h|d)/g)];
+  if (!parts.length || parts.map((part) => part[0]).join("") !== raw) return DEFAULT_RUN_MAX_DURATION_MS;
+  const ms = parts.reduce((total, part) => total + Number(part[1]) * units[part[2]], 0);
+  return Math.min(BUDGET_LIMITS.maxDurationMs, Math.max(1000, ms));
+}
+
+/** Adds the default time limit to a web app run's budget when it has none. */
+export function withDefaultDuration<T extends { budget?: RunBudget }>(request: T, env: Readonly<Record<string, string | undefined>> = process.env): T {
+  if (request.budget?.maxDurationMs !== undefined) return request;
+  const fallback = defaultRunDurationMs(env);
+  return fallback === undefined ? request : { ...request, budget: { ...request.budget, maxDurationMs: fallback } };
+}

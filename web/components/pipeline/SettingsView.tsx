@@ -176,7 +176,7 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
         <LimitInput value={state.runSettings.maxModelCalls} disabled={busy}
           parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxModelCalls, true)} onCommit={(maxModelCalls) => updateRunSettings({ maxModelCalls })} />
       </Field>
-      <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Useful for overnight loops.">
+      <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Leave empty for the server's default (12 hours unless WHITTLE_RUN_MAX_TIME says otherwise).">
         <LimitInput value={state.runSettings.maxDurationMinutes} disabled={busy}
           parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxDurationMinutes, true)} onCommit={(maxDurationMinutes) => updateRunSettings({ maxDurationMinutes })} />
       </Field>

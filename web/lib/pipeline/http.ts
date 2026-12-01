@@ -9,7 +9,7 @@ import { reachableNodes } from "./reach";
 import { validateCompletion, validateRequest } from "./validation";
 import type { AgentTools } from "./types";
 import { RunManager, runsDirectory, validateRunId, validateRunStart } from "./jobs";
-import { withRunBudget } from "./budget";
+import { withDefaultDuration, withRunBudget } from "./budget";
 import { webResearchFromEnv } from "./research";
 import type { WebResearchConfig } from "./research";
 
@@ -106,11 +106,11 @@ export async function handleRunRequest(body: Record<string, unknown>, manager: R
   };
   switch (body.mode) {
     case "run-start":
-      return { run: await manager.start(withDefaultWebResearch(validateRunStart(body))) };
+      return { run: await manager.start(withDefaultDuration(withDefaultWebResearch(validateRunStart(body)))) };
     case "run-resume": {
       // The same body as run-start (keys included: they were never stored), plus the run to continue.
       const runId = validateRunId(body.runId);
-      return { run: await manager.resume(runId, withDefaultWebResearch(validateRunStart(body))) };
+      return { run: await manager.resume(runId, withDefaultDuration(withDefaultWebResearch(validateRunStart(body)))) };
     }
     case "run-status": {
       only(["mode", "runId", "after"]);
@@ -261,7 +261,7 @@ export async function handlePipelineRequest(
     if (request.signal.aborted) abort();
     const agentTools = await workspaceTools();
     // Settings caps apply to streamed runs as well as background runs.
-    const budget = withRunBudget(requestComplete, body.budget ?? {}, controller.signal);
+    const budget = withRunBudget(requestComplete, withDefaultDuration(body).budget ?? {}, controller.signal);
     const iterator = runPipeline({ ...withDefaultWebResearch(body), complete: budget.complete, customHttp, ...(agentTools ? { agentTools } : {}), signal: budget.signal });
     const encoder = new TextEncoder();
     let cancelled = false;

@@ -47,6 +47,7 @@ All are optional. The web server reads them at start; the CLI and MCP server rea
 | `PIPELINE_ALLOWED_DEV_ORIGINS` | unset | Extra development origins for `next dev`. Comma-separated. |
 | `WHITTLE_PIPELINES_DIR` | `~/.whittle/pipelines` | Pipeline library agents see through MCP; **Publish to agents** saves here. |
 | `PIPELINE_RUNS_DIR` | `.pipeline-runs` | Background run history, one JSON file per run (no keys, but private content). |
+| `WHITTLE_RUN_MAX_TIME` | `12h` | Time limit for web app runs (background or not) whose Settings set none, so a forgotten loop stops on its own. Forms like `90m`, `2h`, `1h30m`; `off` for none. |
 | `WHITTLE_SCHEDULES_FILE` | `schedules.json` beside the runs folder (locally `.pipeline-schedules.json`) | Saved schedules, including webhook URLs; written readable only by the server user. |
 | `PIPELINE_WORKSPACE` | `.pipeline-workspace` | Folder the file tools may read and write, created when missing. |
 | `PIPELINE_ALLOW_LOOPBACK` | `false` | Allow model, HTTP, Fetch page and SearXNG endpoints on this machine (Ollama, LM Studio, a local SearXNG). LAN addresses stay blocked. Trusted machines only. |

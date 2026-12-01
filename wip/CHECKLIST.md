@@ -24,7 +24,6 @@ Remaining work. Delete this folder once everything is done.
 - [ ] When ready: merge the PR, then bump to 0.3.0 (CHANGELOG "Unreleased" is ready).
 
 ## Known issues
-- Streamed (non-background) runs have no default time limit; background runs and agent runs do.
 - A run's checkpoint is rewritten after every block (whole state each time); fine at current limits, worth revisiting for very large fan-outs.
 - MCP progress notifications during `wait: true` are not covered by automated tests (manual check in `web/docs/manual-testing.md`).
 - `--with-searxng` and real SearXNG/Brave calls are untested outside fixtures.

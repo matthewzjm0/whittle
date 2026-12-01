@@ -18,6 +18,7 @@ import { parseCustomEndpoint } from "../lib/pipeline/endpoint";
 import { runAgentLoop } from "../lib/pipeline/agent";
 import { LIMITS } from "../lib/pipeline/limits";
 import { withDefaultWebResearch } from "../lib/pipeline/http";
+import { defaultRunDurationMs, DEFAULT_RUN_MAX_DURATION_MS, withDefaultDuration } from "../lib/pipeline/budget";
 import { validateWebResearch } from "../lib/pipeline/validation";
 import { webResearchRequest } from "../components/pipeline/web-research-settings";
 import { splitMathText } from "../components/pipeline/math-split";
@@ -357,5 +358,17 @@ export function registerReviewTwoTests(test: Test) {
       if (previous.provider === undefined) delete process.env.WHITTLE_SEARCH_PROVIDER; else process.env.WHITTLE_SEARCH_PROVIDER = previous.provider;
       if (previous.url === undefined) delete process.env.WHITTLE_SEARXNG_URL; else process.env.WHITTLE_SEARXNG_URL = previous.url;
     }
+  });
+
+  test("follow-up: web app runs without a time limit get a default one (WHITTLE_RUN_MAX_TIME)", () => {
+    assert.equal(defaultRunDurationMs({}), DEFAULT_RUN_MAX_DURATION_MS);
+    assert.equal(DEFAULT_RUN_MAX_DURATION_MS, 12 * 3_600_000);
+    assert.equal(defaultRunDurationMs({ WHITTLE_RUN_MAX_TIME: "1h30m" }), 90 * 60_000);
+    assert.equal(defaultRunDurationMs({ WHITTLE_RUN_MAX_TIME: "off" }), undefined);
+    assert.equal(defaultRunDurationMs({ WHITTLE_RUN_MAX_TIME: "garbage" }), DEFAULT_RUN_MAX_DURATION_MS, "a typo keeps the safe default");
+    assert.equal(defaultRunDurationMs({ WHITTLE_RUN_MAX_TIME: "30d" }), 7 * 86_400_000, "capped at the runner's limit");
+    assert.deepEqual(withDefaultDuration({ budget: { maxModelCalls: 5 } }, {}).budget, { maxModelCalls: 5, maxDurationMs: DEFAULT_RUN_MAX_DURATION_MS });
+    assert.deepEqual(withDefaultDuration({ budget: { maxDurationMs: 60_000 } }, {}).budget, { maxDurationMs: 60_000 }, "a chosen limit wins");
+    assert.equal(withDefaultDuration({} as { budget?: { maxDurationMs?: number } }, { WHITTLE_RUN_MAX_TIME: "off" }).budget, undefined);
   });
 }
