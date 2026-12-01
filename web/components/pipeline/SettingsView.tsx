@@ -85,9 +85,12 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
     setState((previous) => {
       const next: WebResearchSetting = { ...(previous.webResearch ?? defaultWebResearch()), ...patch };
       if (next.provider !== "brave") delete next.apiKey;
-      if (next.provider === "none") { const copy = { ...previous }; delete copy.webResearch; return copy; }
       return { ...previous, webResearch: next };
     });
+  }
+  /** Back to "no choice": runs use the server's default search service, if it has one. */
+  function followServerDefault() {
+    setState((previous) => { const copy = { ...previous }; delete copy.webResearch; return copy; });
   }
   function updateRunSettings(patch: Partial<StudioState["runSettings"]>) {
     setState((previous) => {
@@ -147,8 +150,9 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
       <legend>Web research</legend>
       <small className={s.settingsNote}>Lets Model blocks search the web and read pages on their own when they need information. Turn it off per block under Tools. Each search and page counts toward run limits.</small>
       <Field label="Search service" hint="SearXNG is free and can run on your own machine; Brave Search needs an API key.">
-        <select value={web.provider} disabled={busy} onChange={(event) => updateWeb({ provider: event.target.value as WebResearchSetting["provider"] })}>
-          <option value="none">Off</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option>
+        <select value={state.webResearch?.provider ?? "default"} disabled={busy}
+          onChange={(event) => event.target.value === "default" ? followServerDefault() : updateWeb({ provider: event.target.value as WebResearchSetting["provider"] })}>
+          <option value="default">Server default (off unless the server has one)</option><option value="none">Off</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option>
         </select>
       </Field>
       {web.provider === "searxng" && <Field label="SearXNG address" hint="For example http://localhost:8888 (a SearXNG on this machine needs PIPELINE_ALLOW_LOOPBACK=true) or an https:// address. The instance must allow the JSON format.">

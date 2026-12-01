@@ -28,7 +28,6 @@ Remaining work. Delete this folder once everything is done.
 - A run's checkpoint is rewritten after every block (whole state each time); fine at current limits, worth revisiting for very large fan-outs.
 - MCP progress notifications during `wait: true` are not covered by automated tests (manual check in `web/docs/manual-testing.md`).
 - `--with-searxng` and real SearXNG/Brave calls are untested outside fixtures.
-- Model block web research turns on by server default when `WHITTLE_SEARCH_PROVIDER` is set, even if the browser chose none.
 
 ## Later ideas
 - Turn templates and the pipeline generator back on (and add a Web research starter) once wanted.

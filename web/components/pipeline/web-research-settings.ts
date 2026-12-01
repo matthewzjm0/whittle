@@ -14,18 +14,22 @@ export type WebResearchSetting = {
   apiKey?: string;
 };
 
-/** Request field shape (see PipelineRequest.webResearch). */
-export type WebResearchRequest = { provider: "searxng" | "brave"; baseUrl?: string; apiKey?: string };
+/** Request field shape (see PipelineRequest.webResearch). `none` means "off", even if the server has a default. */
+export type WebResearchRequest = { provider: "searxng" | "brave" | "none"; baseUrl?: string; apiKey?: string };
 
 export function defaultWebResearch(): WebResearchSetting {
   return { provider: "none", baseUrl: "" };
 }
 
-/** Restores a saved setting; anything malformed becomes the default (no provider). Never restores a key. */
-export function restoreWebResearch(value: unknown): WebResearchSetting {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return defaultWebResearch();
+/**
+ * Restores a saved setting. Missing or malformed means no choice was made (the server default applies); an explicit
+ * "none" is kept, because it turns web research off even when the server has a default. Never restores a key.
+ */
+export function restoreWebResearch(value: unknown): WebResearchSetting | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const { provider, baseUrl } = value as Record<string, unknown>;
-  if (provider !== "searxng" && provider !== "brave") return defaultWebResearch();
+  if (provider === "none") return defaultWebResearch();
+  if (provider !== "searxng" && provider !== "brave") return undefined;
   return { provider, baseUrl: typeof baseUrl === "string" && baseUrl.length <= 2048 ? baseUrl : "" };
 }
 
@@ -50,7 +54,9 @@ export function webResearchProblem(setting: WebResearchSetting): string | undefi
  * incomplete (web tools then stay off unless the server has its own default).
  */
 export function webResearchRequest(setting: WebResearchSetting | undefined): WebResearchRequest | undefined {
-  if (!setting || setting.provider === "none" || webResearchProblem(setting)) return undefined;
+  if (!setting) return undefined;
+  if (setting.provider === "none") return { provider: "none" };
+  if (webResearchProblem(setting)) return undefined;
   return setting.provider === "searxng"
     ? { provider: "searxng", baseUrl: setting.baseUrl.trim() }
     : { provider: "brave", apiKey: setting.apiKey!.trim() };

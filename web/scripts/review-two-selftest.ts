@@ -17,6 +17,9 @@ import { nodeTools } from "../lib/pipeline/research";
 import { parseCustomEndpoint } from "../lib/pipeline/endpoint";
 import { runAgentLoop } from "../lib/pipeline/agent";
 import { LIMITS } from "../lib/pipeline/limits";
+import { withDefaultWebResearch } from "../lib/pipeline/http";
+import { validateWebResearch } from "../lib/pipeline/validation";
+import { webResearchRequest } from "../components/pipeline/web-research-settings";
 import { splitMathText } from "../components/pipeline/math-split";
 import { zipUncompressedSize } from "../components/pipeline/zip-size";
 import { Document, Packer, Paragraph } from "docx";
@@ -336,5 +339,23 @@ export function registerReviewTwoTests(test: Test) {
     assert.ok(afterJoin, "checkpoints carry the join's last inputs");
     const resumed = await run(afterJoin);
     assert.equal(resumed.last.type, "complete", JSON.stringify(resumed.last));
+  });
+
+  test("follow-up: Off in Settings turns web research off even when the server has a default", () => {
+    const previous = { provider: process.env.WHITTLE_SEARCH_PROVIDER, url: process.env.WHITTLE_SEARXNG_URL };
+    process.env.WHITTLE_SEARCH_PROVIDER = "searxng";
+    process.env.WHITTLE_SEARXNG_URL = "https://search.example.org";
+    try {
+      assert.deepEqual(webResearchRequest({ provider: "none", baseUrl: "" }), { provider: "none" });
+      assert.equal(webResearchRequest(undefined), undefined, "no choice sends nothing");
+      validateWebResearch({ provider: "none" });
+      assert.throws(() => validateWebResearch({ provider: "none", baseUrl: "https://x.example" }), PipelineError);
+      const off = withDefaultWebResearch({ input: "x", webResearch: { provider: "none" } as never });
+      assert.equal("webResearch" in off, false, "explicit off reaches the runner as no provider");
+      assert.deepEqual(withDefaultWebResearch({ input: "x" } as { input: string; webResearch?: never }).webResearch, { provider: "searxng", baseUrl: "https://search.example.org" }, "no choice uses the server default");
+    } finally {
+      if (previous.provider === undefined) delete process.env.WHITTLE_SEARCH_PROVIDER; else process.env.WHITTLE_SEARCH_PROVIDER = previous.provider;
+      if (previous.url === undefined) delete process.env.WHITTLE_SEARXNG_URL; else process.env.WHITTLE_SEARXNG_URL = previous.url;
+    }
   });
 }

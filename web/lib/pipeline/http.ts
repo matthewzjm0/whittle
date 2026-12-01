@@ -34,7 +34,13 @@ async function workspaceTools(): Promise<AgentTools | undefined> {
  * The run's search provider: the workspace setting sent with the request, else the server default
  * from WHITTLE_SEARCH_PROVIDER / WHITTLE_SEARXNG_URL / WHITTLE_BRAVE_KEY (keys only from the environment).
  */
-function withDefaultWebResearch<T extends { webResearch?: WebResearchConfig }>(request: T): T {
+export function withDefaultWebResearch<T extends { webResearch?: WebResearchConfig }>(request: T): T {
+  // An explicit "off" from the browser wins over the server default and reaches the runner as no provider.
+  if ((request.webResearch as { provider?: string } | undefined)?.provider === "none") {
+    const { webResearch: _off, ...rest } = request;
+    void _off;
+    return rest as T;
+  }
   if (request.webResearch) return request;
   const fallback = webResearchFromEnv(process.env);
   return fallback ? { ...request, webResearch: fallback } : request;

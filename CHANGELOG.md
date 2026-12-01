@@ -35,6 +35,7 @@
 - **`WHITTLE_MCP_MAX_*` are ceilings**: agents can ask for lower caps, never higher ones. `list_pipelines` and `validate_pipeline` report `cost_limit_supported`. `wait: true` blocks for at most 45 seconds by default (was 120) and sends progress notifications while it waits.
 - **Local mode listens on this machine only.** `npm run dev` and `npm start` bind to `127.0.0.1`, and without an access token only loopback names (and `WHITTLE_ALLOWED_HOSTS`) are accepted. For other devices, use server mode.
 - **Web research is off by default for blocks with file tools** (Agent blocks, Model blocks with Workspace files) unless the block turns it on, and the model's `fetch_page` never reaches this machine, even with `PIPELINE_ALLOW_LOOPBACK`. Fetch page blocks reach loopback only with a literal URL.
+- Settings → Search service has **Server default** and **Off**: Off turns web research off for that browser's runs even when the server has a default search service.
 - Text inserted into an HTTP block's JSON body is JSON-escaped, so quotes and newlines in model output stay inside their string.
 - A block executes at most 128 tool calls; later calls return an error to the model.
 - Restoring a workspace backup leaves pipelines with HTTP API or Fetch page blocks unsaved for review, and backups only refuse when one of your real keys appears in them.

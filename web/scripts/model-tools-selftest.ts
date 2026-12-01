@@ -294,12 +294,13 @@ export function registerModelToolsTests(test: Test): void {
     assert.equal(webResearchFromEnv({}), undefined);
     // Client-side setting helpers.
     assert.deepEqual(restoreWebResearch({ provider: "brave", apiKey: BRAVE_KEY }), { provider: "brave", baseUrl: "" });
-    assert.deepEqual(restoreWebResearch("junk"), { provider: "none", baseUrl: "" });
+    assert.equal(restoreWebResearch("junk"), undefined, "no choice: the server default applies");
+    assert.deepEqual(restoreWebResearch({ provider: "none" }), { provider: "none", baseUrl: "" }, "an explicit Off is kept");
     assert.match(webResearchProblem({ provider: "searxng", baseUrl: "" }) ?? "", /SearXNG address/);
     assert.match(webResearchProblem({ provider: "searxng", baseUrl: "http://10.0.0.2" }) ?? "", /https/);
     assert.match(webResearchProblem({ provider: "brave", baseUrl: "" }) ?? "", /API key/);
     assert.equal(webResearchRequest({ provider: "brave", baseUrl: "" }), undefined);
-    assert.equal(webResearchRequest({ provider: "none", baseUrl: "http://localhost:8888" }), undefined);
+    assert.deepEqual(webResearchRequest({ provider: "none", baseUrl: "http://localhost:8888" }), { provider: "none" }, "Off is sent so it can override the server default");
     assert.deepEqual(webResearchRequest({ provider: "searxng", baseUrl: " http://localhost:8888 " }), { provider: "searxng", baseUrl: "http://localhost:8888" });
     // Inspector patches store only deviations from the defaults.
     assert.deepEqual(toolsPatch(node("m", "model"), "web", false), { tools: { web: false } });

@@ -306,6 +306,8 @@ function nodeToolsField(value: unknown): boolean {
 /** Validates the per-run web research setting. The Brave key follows the custom-block key rules. */
 export function validateWebResearch(value: unknown): void {
   if (value === undefined) return;
+  // { provider: "none" }: the user turned web research off, which also overrides the server's default.
+  if (record(value) && value.provider === "none" && keys(value, ["provider"])) return;
   if (!record(value) || !keys(value, ["provider", "baseUrl", "apiKey"])
     || !(value.provider === "searxng" || value.provider === "brave")
     || (value.provider === "searxng" ? !text(value.baseUrl, 2048, 1) || value.apiKey !== undefined : value.baseUrl !== undefined)

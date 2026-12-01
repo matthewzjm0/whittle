@@ -305,8 +305,8 @@ export function restoreState(raw: string): StudioState {
   };
 }
 
-/** Saved web research setting; omitted (no provider) by default. The Brave key is never restored. */
+/** Saved web research setting; omitted when no choice was made (server default). The Brave key is never restored. */
 function restoredWebResearch(value: unknown): { webResearch?: WebResearchSetting } {
   const setting = restoreWebResearch(value);
-  return setting.provider === "none" ? {} : { webResearch: setting };
+  return setting ? { webResearch: setting } : {};
 }

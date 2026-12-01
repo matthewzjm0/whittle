@@ -34,7 +34,7 @@ export function PipelineInspector({ node, customBlock, state, activePipeline, bu
   return <>
     {node ? <BlockInspector node={node} customBlock={customBlock} graph={state.graph} models={state.models} maxCheckRetries={state.maxCheckRetries}
       busy={busy} changeGraph={changeGraph} onDeselect={onDeselect} onAddModel={onAddModel} onEditCustomBlock={onEditCustomBlock}
-      webConfigured={webResearchRequest(state.webResearch) !== undefined} />
+      webConfigured={(webResearchRequest(state.webResearch)?.provider ?? "none") !== "none"} />
      : <fieldset disabled={busy} className={s.fieldset} aria-label="Pipeline details">
       <span className={s.eyebrow}>PIPELINE DETAILS</span>
       <Field label="Description" hint="One or two sentences on what this pipeline does and when to use it. Agents read this to choose a pipeline, and search uses it.">
