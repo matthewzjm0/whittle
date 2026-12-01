@@ -1,0 +1,16 @@
+{
+  "name": "whittle",
+  "version": "0.2.0",
+  "description": "Run, save and share Whittle LLM pipelines (.whittle.json) from Claude Code through a local MCP server, with enforced cost, model-call and time limits.",
+  "author": {
+    "name": "Whittle contributors"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/matthewzjm0/whittle",
+  "keywords": [
+    "llm",
+    "pipelines",
+    "workflows",
+    "mcp"
+  ]
+}

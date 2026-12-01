@@ -108,6 +108,18 @@ export function registerToolCallingTests(test: (name: string, run: () => void | 
       const third = await complete(m, [{ role: "user", content: "x" }], 64, signal(), undefined, [readFile]);
       assert.equal(third.toolCalls?.[0].arguments, "{\"path\":\"b\"}");
 
+      // Some local servers omit tool-call ids: each call gets a distinct one instead of failing the block.
+      reply = { choices: [{ message: { content: "", tool_calls: [
+        { type: "function", function: { name: "read_file", arguments: "{}" } },
+        { id: "", type: "function", function: { name: "read_file", arguments: "{}" } },
+      ] } }] };
+      const unnamed = await complete(m, [{ role: "user", content: "x" }], 64, signal(), undefined, [readFile]);
+      const ids = unnamed.toolCalls?.map((call) => call.id) ?? [];
+      assert.equal(ids.length, 2);
+      assert.ok(ids.every((id) => /^call_[0-9a-f]{8}_\d$/.test(id)), ids.join());
+      assert.notEqual(ids[0], ids[1]);
+      bodies.splice(3, 1);
+
       // Without tools, the payload has no tool fields and stray tool_calls are ignored.
       reply = { choices: [{ message: { content: "plain", tool_calls: [{ id: "z", type: "function", function: { name: "read_file", arguments: "{}" } }] } }] };
       const plain = await complete(m, [{ role: "user", content: "x" }], 64, signal());

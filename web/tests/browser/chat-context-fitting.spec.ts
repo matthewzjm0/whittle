@@ -13,11 +13,14 @@ for (const pipeline of [false, true]) {
     state.activeConversationId = "c";
     await page.addInitScript((value) => localStorage.setItem("pipeline-studio.v1", JSON.stringify(value)), state);
     let request: Record<string, unknown> | undefined;
+    const runId = "11111111-2222-4333-8444-555555555555";
+    const run = { id: runId, pipelineName: "Untitled pipeline", createdAt: 1, updatedAt: 1, inputPreview: "", budget: {}, spend: { cost: 0, costKnown: true, modelCalls: 0, elapsedMs: 0 }, eventCount: 1, persisted: false };
     await page.route("**/api/pipeline", async (route) => {
-      request = route.request().postDataJSON();
-      await route.fulfill(pipeline
-        ? { contentType: "application/x-ndjson", body: `${JSON.stringify({ type: "complete", output: "Done" })}\n` }
-        : { json: { text: "Done" } });
+      const body = route.request().postDataJSON();
+      if (!pipeline) { request = body; await route.fulfill({ json: { text: "Done" } }); return; }
+      // Pipeline chats run in the background by default: start the run, then poll its status.
+      if (body.mode === "run-start") { request = body; await route.fulfill({ json: { run: { ...run, status: "running" } } }); return; }
+      await route.fulfill({ json: { run: { ...run, status: "completed", output: "Done" }, events: [{ type: "complete", output: "Done", seq: 1, at: 1 }] } });
     });
     await page.goto("/builder?tab=chat");
     await page.getByRole("textbox", { name: "Message" }).fill("latest question");

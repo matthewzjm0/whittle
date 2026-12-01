@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Compiled pipeline self-test output:
     ".pipeline-selftest/**",
+    // Compiled headless CLI output:
+    ".whittle-cli/**",
   ]),
 ]);
 

@@ -68,8 +68,10 @@ export function parseCustomEndpoint(rawUrl: string): URL {
     throw new PipelineError("endpoint");
   }
   for (const key of url.searchParams.keys()) {
+    // Credentials belong in the key field (sent as a header), never in a URL that is saved and shared. Names are
+    // matched by ending, so api_token, x-api-key, subscription-key, private_token and access_key are refused too.
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (["apikey", "key", "token", "accesstoken", "auth", "authorization", "clientsecret", "credential", "password", "secret", "sig", "signature"].includes(normalized)) {
+    if (/(?:key|token|secret|password|passwd|credentials?|auth|authorization|sig|signature)$/.test(normalized)) {
       throw new PipelineError("endpoint");
     }
   }

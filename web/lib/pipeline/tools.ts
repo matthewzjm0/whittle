@@ -89,7 +89,10 @@ function isInside(rootReal: string, target: string): boolean {
 }
 
 function isProtected(relative: string): boolean {
-  const segments = relative.split(path.sep).filter(Boolean);
+  // Windows and macOS file systems ignore case and Windows ignores trailing dots and spaces, so ".GIT", ".git." and
+  // ".env " name the same files there. A colon (alternate data stream, "file::$DATA") is refused outright.
+  const segments = relative.split(/[\\/]+/).filter(Boolean).map((segment) => segment.replace(/[. ]+$/, "").toLowerCase());
+  if (process.platform === "win32" && relative.includes(":")) return true;
   if (segments.includes(".git")) return true;
   const base = segments[segments.length - 1] ?? "";
   return ENV_FILE.test(base) && !ENV_EXAMPLE.test(base);
@@ -103,19 +106,28 @@ async function resolveInside(rootReal: string, requested: unknown): Promise<stri
   const full = path.resolve(rootReal, requested);
   if (!isInside(rootReal, full)) throw new ToolError("path is outside the workspace.");
   if (isProtected(path.relative(rootReal, full))) throw new ToolError("this path is protected (.git and .env files are not accessible).");
-  // Resolve symlinks on the deepest existing ancestor so a link cannot lead out of the workspace.
+  // Find the deepest part of the path that exists (a file, folder or link) and resolve links on it, so a link can
+  // lead neither out of the workspace nor to a protected file. A broken link is refused: writing through it would
+  // create its target, wherever that is.
   let probe = full;
   for (;;) {
-    try {
-      if (!isInside(rootReal, await fs.realpath(probe))) throw new ToolError("path is outside the workspace.");
-      break;
-    } catch (error) {
-      if (error instanceof ToolError) throw error;
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new ToolError("path cannot be accessed.");
-      const parent = path.dirname(probe);
-      if (parent === probe || !isInside(rootReal, parent)) throw new ToolError("path is outside the workspace.");
-      probe = parent;
+    let exists = true;
+    try { await fs.lstat(probe); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ENOTDIR") throw new ToolError("path cannot be accessed.");
+      exists = false;
     }
+    if (exists) {
+      let real: string;
+      try { real = await fs.realpath(probe); }
+      catch { throw new ToolError("path cannot be accessed (it is or passes through a broken link)."); }
+      if (!isInside(rootReal, real)) throw new ToolError("path is outside the workspace.");
+      if (isProtected(path.relative(rootReal, real))) throw new ToolError("this path is protected (.git and .env files are not accessible).");
+      break;
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe || !isInside(rootReal, parent)) throw new ToolError("path is outside the workspace.");
+    probe = parent;
   }
   return full;
 }

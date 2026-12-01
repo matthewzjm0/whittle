@@ -13,6 +13,9 @@ blob-report/
 # Selftest build output (created by `npm run pipeline:test`)
 .pipeline-selftest/
 
+# Headless CLI build output (created by `npm run cli:build`)
+.whittle-cli/
+
 # Tool caches
 *.tsbuildinfo
 .eslintcache
@@ -28,3 +31,8 @@ blob-report/
 # OS noise
 Thumbs.db
 .DS_Store
+
+# Server-side data folders (agent workspace and background run history; may hold private content)
+.pipeline-workspace/
+.pipeline-runs/
+.pipeline-schedules.json*

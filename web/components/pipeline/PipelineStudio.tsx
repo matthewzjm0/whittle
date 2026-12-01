@@ -2,75 +2,50 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { defaultGraph, DEFAULT_AGENT_STEPS, DEFAULT_DELEGATED_WORKERS, CHECK_OPERATOR_LABELS, checkTargetLabel, estimateRunCost, estimateTokens, formatEstimate, LIMITS, AUTO_STRATEGY_LABELS, formatTokenCost, reachableModelCalls, reachableNodes, resolveDelegatedModels, validateGraph } from "@/lib/pipeline";
-import type { CustomBlockDefinition, DelegationAuto, PipelineEvent, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
-import { Field } from "./Field";
+import { defaultGraph, DEFAULT_DELEGATED_WORKERS, estimateRunCost, estimateTokens, LIMITS, reachableNodes, validateGraph } from "@/lib/pipeline";
+import type { CustomBlockDefinition, PipelineGraph, PipelineNode, StudioModel, TokenUsage } from "@/lib/pipeline";
 import { ModelDialog } from "./ModelDialog";
 import { CustomBlockDialog } from "./CustomBlockDialog";
-import { PipelineCanvas } from "./PipelineCanvas";
 import type { PipelineNodeStatus } from "./PipelineCanvas";
 import { useRunStats } from "./useRunStats";
 import { RunSummary } from "./RunSummary";
 import { BlueprintGallery } from "./BlueprintGallery";
-import { RunGoalsControls } from "./RunGoalsControls";
-import { ChatMessageList } from "./ChatMessageList";
 import { findLooseBlocks, looseBlocksWarning } from "./loose-blocks";
 import { AutoPipelineGenerator } from "./AutoPipelineGenerator";
 import { extractFileText } from "./file-input";
-import { ArtifactPanel } from "./ArtifactPanel";
-import { saveArtifact } from "./artifact-state";
-import { extractHtmlDocument } from "./html-preview";
+import { SHOW_PIPELINE_TEMPLATES } from "./feature-flags";
+import { RunsView } from "./RunsView";
+import { PipelineInspector } from "./PipelineInspector";
+import { PipelineLibrary } from "./PipelineLibrary";
+import { BlockPalette } from "./BlockPalette";
+import { CustomBlockLibrary } from "./CustomBlockLibrary";
+import { ModelLibrary } from "./ModelLibrary";
+import { ConversationList } from "./ConversationList";
+import { usePipelineSharing } from "./usePipelineSharing";
+import { PipelineEditorView } from "./PipelineEditorView";
+import { ChatView } from "./ChatView";
+import { ChatContextInspector } from "./ChatContextInspector";
+import { SettingsView } from "./SettingsView";
 import type { GeneratedPipeline } from "./pipeline-generator";
 import {
   applyResponseModeToCustomBlocks, applyResponseModeToGraph,
-  resolveOutputTokens, responseModeInstruction,
+  resolveOutputTokens,
 } from "./response-settings";
-import { chatContext, formatPipelineChatInput, initialState, isPipelineSaved, newChatMessage, newConversation, restoreState, serializeState, STORAGE_KEY } from "./studio-state";
+import { chatContext, formatPipelineChatInput, isPipelineSaved, newChatMessage, newConversation } from "./studio-state";
+import { useStudioPersistence } from "./useStudioPersistence";
+import { useBackgroundRuns } from "./useBackgroundRuns";
 import { fitChatContext } from "./fit-chat-context";
-import { MathText } from "./math-text";
+import { notifyRunFinished } from "./background-run";
+import { chatFitOptions, chatPipelineGraph } from "./run-request";
 import type { ChatMessage, Conversation, SavedPipeline, StudioState } from "./studio-state";
+import { applyWorkspaceBackup } from "./workspace-backup";
+import { BLOCKS, saveActivePipeline, withTabs } from "./studio-helpers";
+import type { ChatAttachment, WorkerInput } from "./studio-helpers";
 import s from "./studio.module.css";
-
-const BLOCKS = [
-  { type: "start", mark: "GO", label: "Start", detail: "Receive your input" },
-  { type: "agent", mark: "AGT", label: "Agent", detail: "Call tools until answered" },
-  { type: "condition", mark: "IF", label: "Condition", detail: "Branch on response text" },
-  { type: "variable", mark: "x=", label: "Set variable", detail: "Keep or transform a value" },
-  { type: "output", mark: "OUT", label: "Output", detail: "Return the final result" },
-] as const;
-
-function customBlockKind(block: CustomBlockDefinition) {
-  switch (block.action.kind) {
-    case "check": return "Check";
-    case "model": return "Model step";
-    case "template": return "Text template";
-    case "math": return "Number operation";
-    case "http": return "HTTP API";
-    case "cost": return "Cost so far";
-  }
-}
-
-function customBlockSummary(block: CustomBlockDefinition, models: StudioModel[]) {
-  const action = block.action;
-  switch (action.kind) {
-    case "model": return `${models.find((model) => model.id === action.modelId)?.name ?? "Model unavailable"} · ${action.prompt || "No instructions"}`;
-    case "template": return action.template || "Returns the rendered text template";
-    case "math": return `${action.operation} ${action.operand}`;
-    case "check": return `${CHECK_OPERATOR_LABELS[action.operator]}${action.value ? ` ${action.value}` : ""}${action.retries ? ` · ${action.retries} retries` : ""}`;
-    case "http": return `${action.method} ${action.url}`;
-    case "cost": return "Summarizes model usage costs accumulated so far";
-  }
-}
-
-type ChatAttachment = { name: string; text: string };
-type WorkerInput = { branchId?: string; assignment: string; messages: NonNullable<PipelineEvent["messages"]> };
-const WORKER_INPUT_HISTORY = 10;
 
 export function PipelineStudio() {
   const runMetrics = useRunStats();
-  const [state, setState] = useState(initialState);
-  const [ready, setReady] = useState(false);
-  const [tab, setTab] = useState<"pipeline" | "chat" | "settings">("chat");
+  const [tab, setTab] = useState<"pipeline" | "chat" | "runs" | "settings">("chat");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -96,75 +71,39 @@ export function PipelineStudio() {
   const [showMath, setShowMath] = useState(false);
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
+  /** The background run this page is following, so Stop can stop it on the server. */
+  const backgroundRunRef = useRef<string | null>(null);
+  const userStoppedRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const attachmentRef = useRef<HTMLInputElement>(null);
+  const [pipelineSearch, setPipelineSearch] = useState("");
+  const [starredOnly, setStarredOnly] = useState(false);
+  /** Set by user edits to the active pipeline; autosave only saves what the user changed, never fresh imports. */
+  const userEditRef = useRef(false);
+  const { state, setState, ready, stateRef, storageLocked, unreadableStorage, unlockStorage, changedElsewhere } = useStudioPersistence({ setStatus, busy: !!busy, userEditRef });
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const attachmentConversationRef = useRef<string | null>(null);
-  const unparsedStorageRef = useRef<string | null>(null);
   const undoRef = useRef<PipelineGraph[]>([]);
+  const redoRef = useRef<PipelineGraph[]>([]);
   const undoCoalesceRef = useRef(false);
-  const stateRef = useRef(state);
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savedStorageRef = useRef<string | null>(null);
+  const lastEditAtRef = useRef(0);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      unparsedStorageRef.current = raw;
-      // Browser persistence is loaded after hydration, never during server rendering.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (raw) setState(restoreState(raw));
-      unparsedStorageRef.current = null;
-    } catch { setStatus("Saved workspace could not be loaded and was left untouched. Browser storage may need manual recovery."); }
-    setReady(true);
     // Chat is the default view; ?tab=pipeline|chat|settings pins a specific one for links and tests.
     const requested = new URLSearchParams(window.location.search).get("tab");
-    if (requested === "pipeline" || requested === "chat" || requested === "settings") setTab(requested);
+    // The URL is only readable after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (requested === "pipeline" || requested === "chat" || requested === "runs" || requested === "settings") setTab(requested);
     return () => requestRef.current?.abort();
-  }, []);
-
-  const persist = useEffectEvent(() => {
-    if (!ready || unparsedStorageRef.current !== null) return;
-    const serialized = serializeState(stateRef.current);
-    if (serialized === savedStorageRef.current) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, serialized);
-      savedStorageRef.current = serialized;
-    } catch {
-      setStatus("Browser storage is full or unavailable. Recent workspace changes may not be saved.");
-    }
-  });
-
-  // Debounced writes: dragging a block or typing a name no longer serializes the workspace per event.
-  useEffect(() => {
-    stateRef.current = state;
-    if (!ready || unparsedStorageRef.current !== null) return;
-    persistTimerRef.current = setTimeout(() => { persistTimerRef.current = null; persist(); }, 400);
-    return () => {
-      if (persistTimerRef.current !== null) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null; }
-    };
-  }, [ready, state]);
-
-  // The pending debounce is flushed when the tab closes, hides, or the editor unmounts.
-  useEffect(() => {
-    const flush = () => {
-      if (persistTimerRef.current !== null) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null; }
-      persist();
-    };
-    const onVisibilityChange = () => { if (document.visibilityState === "hidden") flush(); };
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      flush();
-    };
   }, []);
 
   const conversation = state.conversations.find((c) => c.id === state.activeConversationId);
   useEffect(() => { attachmentConversationRef.current = conversation?.id ?? null; }, [conversation?.id]);
   const activePipeline = state.pipelines.find((pipeline) => pipeline.id === state.activePipelineId) ?? state.pipelines[0];
+  const openTabs = withTabs(state.openPipelineIds, [state.activePipelineId])
+    .map((id) => state.pipelines.find((pipeline) => pipeline.id === id)).filter((pipeline): pipeline is SavedPipeline => !!pipeline);
   const chatPipeline = state.pipelines.find((pipeline) => pipeline.id === conversation?.pipelineId);
   const chatUsesPipeline = !!conversation?.pipelineId;
   const chatPipelineUnsaved = chatUsesPipeline && !!chatPipeline && !isPipelineSaved(chatPipeline);
@@ -181,9 +120,9 @@ export function PipelineStudio() {
   const selectedNode = canvasGraph.nodes.find((n) => n.id === selectedId);
   const selectedCustomBlock = selectedNode?.type === "custom" ? state.customBlocks.find((block) => block.id === selectedNode.customBlockId) : undefined;
   const context = conversation ? chatContext(conversation) : [];
-  const chatPipelineModels = chatPipeline ? reachableModelCalls(chatPipeline.graph, state.customBlocks, state.models)
-    .flatMap((call) => { const model = state.models.find((item) => item.id === call.modelId); return model ? [{ ...call, prompt: [call.prompt, responseModeInstruction(state.responseMode)].filter(Boolean).join("\n\n"), model }] : []; }) : [];
-  const fitOptions = { pipeline: chatUsesPipeline, model: chatModel, pipelineModels: chatPipelineModels, responseMode: state.responseMode, outputTokensMode: state.outputTokensMode, maxOutputTokens: state.maxOutputTokens };
+  // Shared with background-run resume (run-request.ts), so a resumed run rebuilds the same request.
+  const fitOptions = chatFitOptions(state, conversation);
+  const chatPipelineModels = fitOptions.pipelineModels;
   const nextFit = conversation ? fitChatContext(conversation, [...conversation.messages, ...(draft.trim() || currentAttachments.length ? [{ id: "draft", role: "user" as const, content: pendingContent, createdAt: 0 }] : [])], fitOptions) : undefined;
   const nextContext = nextFit?.messages ?? [];
   const pipelineInput = formatPipelineChatInput(nextContext);
@@ -210,17 +149,58 @@ export function PipelineStudio() {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "end" }); }, [conversation?.id, conversation?.messages.length, busy]);
 
+  const sharing = usePipelineSharing({ state, setState, busy: !!busy, activePipeline, setError, setStatus, clearUndo,
+    onOpened: () => { setSelectedId(null); setNodeStatuses({}); setOutputs({}); setSidebarOpen(false); setTab("pipeline"); } });
+
   function pushUndo(previous: PipelineGraph, coalesce: boolean) {
-    if (coalesce && undoCoalesceRef.current) return;
+    // Small edits (typing, dragging) merge into one undo step only while they keep coming: after a second's pause the
+    // next edit starts a new step, so one Ctrl+Z never wipes a long editing session.
+    const now = performance.now();
+    const burst = now - lastEditAtRef.current < 1000;
+    lastEditAtRef.current = now;
+    // A new edit ends the redo history, as in any editor.
+    redoRef.current = [];
+    setCanRedo(false);
+    if (coalesce && undoCoalesceRef.current && burst) return;
     undoRef.current = [...undoRef.current.slice(-49), previous];
     undoCoalesceRef.current = coalesce;
     setCanUndo(true);
   }
 
-  function clearUndo() {
+  function resetHistory() {
     undoRef.current = [];
+    redoRef.current = [];
     undoCoalesceRef.current = false;
     setCanUndo(false);
+    setCanRedo(false);
+  }
+
+  function clearUndo() {
+    // Switching away saves pending edits now, instead of dropping the autosave that was about to happen.
+    if (userEditRef.current && state.autosavePipelines) setState(saveActivePipeline);
+    userEditRef.current = false;
+    resetHistory();
+  }
+
+  /** Replaces the whole workspace from a backup and resets the editor session, so nothing from before leaks in. */
+  function restoreWorkspace(restored: StudioState) {
+    if (busy) return;
+    resetHistory();
+    userEditRef.current = false;
+    unlockStorage();
+    runMetrics.clear();
+    setState((previous) => applyWorkspaceBackup(previous, restored));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+    setStatus("Replaced the workspace with the backup.");
+  }
+
+  function downloadUnreadableStorage() {
+    const raw = unreadableStorage();
+    if (raw === null) return;
+    const url = URL.createObjectURL(new Blob([raw], { type: "application/json;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "whittle-unreadable-workspace.json"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   function changeGraph(graph: PipelineGraph) {
@@ -228,29 +208,50 @@ export function PipelineStudio() {
     const previous = state.graph;
     if (graph !== previous) pushUndo(previous, previous.nodes.length === graph.nodes.length && previous.edges.length === graph.edges.length);
     runMetrics.clear();
+    userEditRef.current = true;
     setState((prev) => ({ ...prev, graph, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph, saved: false } : pipeline) }));
     setNodeStatuses({});
     setOutputs({});
+  }
+
+  /** Shows a graph from the undo or redo history; the graph it replaces goes onto the other stack. */
+  function showHistoryGraph(graph: PipelineGraph, message: string) {
+    undoCoalesceRef.current = false;
+    userEditRef.current = true;
+    setCanUndo(undoRef.current.length > 0);
+    setCanRedo(redoRef.current.length > 0);
+    setState((prev) => ({ ...prev, graph, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph, saved: false } : pipeline) }));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+    setStatus(message);
   }
 
   function undoGraph() {
     if (requestRef.current || generatingPipeline) return;
     const previous = undoRef.current.pop();
     if (!previous) return;
-    undoCoalesceRef.current = false;
-    setCanUndo(undoRef.current.length > 0);
-    setState((prev) => ({ ...prev, graph: previous, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, graph: previous, saved: false } : pipeline) }));
-    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
-    setStatus("Undid the last pipeline change.");
+    redoRef.current = [...redoRef.current.slice(-49), state.graph];
+    showHistoryGraph(previous, "Undid the last pipeline change.");
+  }
+
+  function redoGraph() {
+    if (requestRef.current || generatingPipeline) return;
+    const next = redoRef.current.pop();
+    if (!next) return;
+    undoRef.current = [...undoRef.current.slice(-49), state.graph];
+    showHistoryGraph(next, "Redid the pipeline change.");
   }
 
   const handleUndoKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    const redo = (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey);
+    const undo = key === "z" && !event.shiftKey;
+    if (!undo && !redo) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']")) return;
-    if (requestRef.current || generatingPipeline || !canUndo) return;
+    if (requestRef.current || generatingPipeline || (undo ? !canUndo : !canRedo)) return;
     event.preventDefault();
-    undoGraph();
+    if (undo) undoGraph(); else redoGraph();
   });
 
   useEffect(() => {
@@ -290,46 +291,55 @@ export function PipelineStudio() {
     setStatus("Block added. Connect its ports to include it in the pipeline.");
   }
 
-  function updateNode(patch: Partial<PipelineNode>) {
-    if (!selectedNode || busy) return;
-    changeGraph({ ...state.graph, nodes: state.graph.nodes.map((n) => n.id === selectedNode.id ? { ...n, ...patch } : n) });
-  }
-
-  function updateDelegated(patch: Partial<PipelineNode>, remove: Array<keyof PipelineNode> = []) {
-    if (!selectedNode || busy) return;
-    const nodes = state.graph.nodes.map((node) => {
-      if (node.id !== selectedNode.id) return node;
-      const next = { ...node, ...patch };
-      for (const key of remove) delete next[key];
-      return next;
-    });
-    changeGraph({ ...state.graph, nodes });
-  }
-
-  function setModelMode(mode: "single" | "orchestrator" | "worker" | "assembler") {
-    if (!selectedNode || busy || (selectedNode.type !== "model" && selectedNode.type !== "delegated")) return;
-    if (selectedNode.type === "model" && (selectedNode.modelMode ?? "single") === mode) return;
-    if (selectedNode.type === "delegated" && !window.confirm("Convert this legacy Team block? Its internal worker settings will be removed. Connect Worker blocks to the new Orchestrator. You can undo this change.")) return;
-    const leader = selectedNode.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models).leader?.id : selectedNode.modelId;
-    const next: PipelineNode = { ...selectedNode, type: "model", modelMode: mode, modelId: leader ?? state.models[0]?.id ?? "" };
-    for (const key of ["leaderAuto", "leaderPool", "workerAuto", "workerPool", "workerModelIds", "validatorModelId", "maxWorkers"] as const) delete next[key];
-    changeGraph({ ...state.graph, nodes: state.graph.nodes.map((node) => node.id === next.id ? next : node) });
-  }
-
   function updateConversation(patch: Partial<Conversation>, id = conversation?.id) {
     setState((prev) => ({ ...prev, conversations: prev.conversations.map((c) => c.id === id ? { ...c, ...patch } : c) }));
   }
 
   function updatePipelineName(name: string) {
+    userEditRef.current = true;
     setState((prev) => ({ ...prev, pipelineName: name, pipelines: prev.pipelines.map((pipeline) => pipeline.id === prev.activePipelineId ? { ...pipeline, name, saved: false } : pipeline) }));
   }
 
   function selectPipeline(pipeline: SavedPipeline) {
     if (busy || pipeline.id === state.activePipelineId) return;
     clearUndo();
-    setState((prev) => ({ ...prev, activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((prev) => ({ ...prev, activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, pipeline.id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false);
     setStatus(`Opened pipeline "${pipeline.name}".`);
+  }
+
+  /** Closes a pipeline tab (the pipeline itself is kept). Closing the active tab opens its neighbour. */
+  function closeTab(id: string) {
+    if (busy) return;
+    const tabs = openTabs.map((tab) => tab.id);
+    if (tabs.length <= 1) return;
+    const index = tabs.indexOf(id);
+    const remaining = tabs.filter((tabId) => tabId !== id);
+    if (id !== state.activePipelineId) {
+      setState((prev) => ({ ...prev, openPipelineIds: remaining }));
+      return;
+    }
+    const next = state.pipelines.find((pipeline) => pipeline.id === remaining[Math.max(0, index - 1)]);
+    if (!next) return;
+    clearUndo();
+    setState((prev) => ({ ...prev, activePipelineId: next.id, graph: next.graph, pipelineName: next.name, input: next.input, openPipelineIds: remaining }));
+    setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError("");
+  }
+
+  /** Description and example input are metadata: they never change how a pipeline runs, so editing them keeps its saved state. */
+  function updatePipelineDetails(patch: { description?: string; exampleInput?: string }) {
+    setState((prev) => ({ ...prev, pipelines: prev.pipelines.map((pipeline) => {
+      if (pipeline.id !== prev.activePipelineId) return pipeline;
+      const next: SavedPipeline = { ...pipeline, ...patch };
+      if (!next.description?.trim()) delete next.description;
+      if (!next.exampleInput?.trim()) delete next.exampleInput;
+      return next;
+    }) }));
+  }
+
+  function toggleStar(id: string) {
+    setState((prev) => ({ ...prev, pipelines: prev.pipelines.map((pipeline) => pipeline.id === id ? { ...pipeline, starred: !pipeline.starred } : pipeline) }));
   }
 
   function createPipeline(duplicate = false) {
@@ -346,9 +356,12 @@ export function PipelineStudio() {
       };
     }
     const name = source ? `${source.name} copy` : `Pipeline ${state.pipelines.length + 1}`;
-    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: false };
+    // New and duplicated pipelines are the user's own work, so autosave keeps them saved; imports are reviewed first,
+    // and so is a copy of one that has not been reviewed yet.
+    const pipeline = { id, name: name.slice(0, 100), graph, input: source?.input ?? "", saved: state.autosavePipelines && (!source || isPipelineSaved(source)) };
     clearUndo();
-    setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, pipeline], activePipelineId: id, graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(prev.openPipelineIds, [prev.activePipelineId, id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(source ? `Created a copy of "${source.name}".` : "Created a new pipeline.");
   }
@@ -358,7 +371,8 @@ export function PipelineStudio() {
     const errors = validateGraph(pipeline.graph, state.models, state.customBlocks);
     if (errors.length) { setError(`Generated pipeline is not valid: ${errors.join(" ")}`); return false; }
     clearUndo();
-    setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, { ...pipeline, saved: false }], activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input }));
+    setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, { ...pipeline, saved: false }], activePipelineId: pipeline.id, graph: pipeline.graph, pipelineName: pipeline.name, input: pipeline.input,
+      openPipelineIds: withTabs(previous.openPipelineIds, [previous.activePipelineId, pipeline.id]) }));
     setSelectedId(null); setNodeStatuses({}); setOutputs({}); setError(""); setSidebarOpen(false); setTab("pipeline");
     setStatus(`Generated "${pipeline.name}". Review its steps before running it.`);
     return true;
@@ -391,80 +405,19 @@ export function PipelineStudio() {
     setDraft(""); setError(""); setSidebarOpen(false); setTab("chat");
   }
 
-  function settleRunningNodes(status: "failed" | "stopped") {
-    runMetrics.finish(status);
-    setNodeStatuses((previous) => {
-      const next = { ...previous };
-      for (const [id, current] of Object.entries(next)) if (current === "running") next[id] = status;
-      return next;
-    });
+  /** Typing with no conversation selected starts one, so a first-time user can just type. */
+  function startConversationWith(text: string) {
+    if (busy || !ready) return;
+    if (state.conversations.length >= 100) { setError("Delete an older conversation before creating another (100 conversation limit)."); return; }
+    const next = newConversation(state.models[0]?.id);
+    setState((prev) => ({ ...prev, conversations: [next, ...prev.conversations], activeConversationId: next.id }));
+    setDraft(text); setError("");
   }
 
-  function stop() {
-    requestRef.current?.abort();
-    settleRunningNodes("stopped");
-    setStatus("Stopped. No further pipeline steps will run.");
-  }
-
-  async function streamPipelineEvents(graph: PipelineGraph, customBlocks: CustomBlockDefinition[], input: string, maxOutputTokens: number, controller: AbortController): Promise<{ text: string; usage?: TokenUsage }> {
-    const response = await fetch("/api/pipeline", {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode: "pipeline", graph, models: state.models, customBlocks, input, maxOutputTokens, maxCheckRetries: state.maxCheckRetries, timeoutMs: state.providerTimeoutMs }),
-    });
-    if (!response.ok) throw new Error((await response.json()).error || `Request failed (${response.status}).`);
-    if (!response.body) throw new Error("The pipeline did not return a result stream.");
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let completed = false;
-    let text = "";
-    let usage: TokenUsage | undefined;
-    function consume(line: string) {
-      if (!line.trim()) return;
-      const event = JSON.parse(line) as PipelineEvent;
-      runMetrics.record(event);
-      if (event.type === "worker-input" && event.nodeId && typeof event.assignment === "string" && Array.isArray(event.messages)) {
-        const nodeId = event.nodeId;
-        const entry: WorkerInput = { branchId: event.branchId, assignment: event.assignment, messages: event.messages };
-        setWorkerInputs((previous) => ({ ...previous, [nodeId]: [...(previous[nodeId] ?? []), entry].slice(-WORKER_INPUT_HISTORY) }));
-      }
-      if (event.type === "error") {
-        if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: controller.signal.aborted ? "stopped" : "failed" }));
-        throw new Error(event.error || "Pipeline failed.");
-      }
-      if (event.type === "node-start") {
-        setActiveNodeId(event.nodeId);
-        if (event.nodeId) setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "running" }));
-        const node = graph.nodes.find((item) => item.id === event.nodeId);
-        setStatus(node?.type === "delegated" ? `Planning and running workers: ${node.label}...` : `Running ${node?.label ?? "pipeline block"}...`);
-      }
-      if (event.type === "node-iteration") {
-        const node = event.nodeId ? graph.nodes.find((item) => item.id === event.nodeId) : undefined;
-        setStatus(`${node?.label ?? "Agent block"} · model call ${event.iteration ?? ""} ${event.tool ? `· ran tool ${event.tool}` : "· choosing next action"}...`.replace(/\s+/g, " "));
-      }
-      if (event.type === "node-complete" && event.nodeId) {
-        setNodeStatuses((previous) => ({ ...previous, [event.nodeId!]: "complete" }));
-        setOutputs((previous) => {
-          const output = event.output ?? "";
-          if (!event.branchId) return { ...previous, [event.nodeId!]: output };
-          const branchOutput = `Branch ${event.branchId}:\n${output}`;
-          return { ...previous, [event.nodeId!]: previous[event.nodeId!] ? `${previous[event.nodeId!]}\n\n${branchOutput}` : branchOutput };
-        });
-      }
-      if (event.type === "complete") { text = event.output ?? ""; usage = event.usage; completed = true; }
-    }
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
-        let split: number;
-        while ((split = buffer.indexOf("\n")) !== -1) { consume(buffer.slice(0, split)); buffer = buffer.slice(split + 1); }
-        if (done) { consume(buffer); break; }
-      }
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-    if (!completed) throw new Error("Connection closed before the pipeline finished.");
-    return { text, usage };
-  }
+  const { settleRunningNodes, stop, streamPipelineEvents, runPipelineInBackground, deliverReply, resumeFromHistory } = useBackgroundRuns({
+    state, stateRef, setState, ready, busy: !!busy, runMetrics, requestRef, backgroundRunRef, userStoppedRef, updateConversation,
+    setBusy, setStatus, setError, setTab, setActiveNodeId, setNodeStatuses, setOutputs, setWorkerInputs, setWorkerInputPipelineId, setArtifactPanelOpen,
+  });
 
   async function attachFile(file?: File) {
     if (!file || !conversation || extractingFile || busy) return;
@@ -577,28 +530,20 @@ export function PipelineStudio() {
     if (chatUsesPipeline) { setActiveNodeId(undefined); setNodeStatuses({}); setOutputs({}); setWorkerInputs({}); setWorkerInputPipelineId(chatPipeline?.id ?? null); }
     if (chatUsesPipeline && chatPipeline) runMetrics.begin(chatPipeline, state.customBlocks);
     const controller = new AbortController(); requestRef.current = controller;
+    userStoppedRef.current = false;
+    let keepPending = false;
     try {
       let responseText = "";
       let responseUsage: TokenUsage | undefined;
       let responseName: string;
       if (chatUsesPipeline && chatPipeline) {
         const selectedPipeline = chatPipeline;
-        const graphWithSystem: PipelineGraph = {
-          ...selectedPipeline.graph,
-          nodes: selectedPipeline.graph.nodes.map((node) => {
-            if (!conversation.system.trim()) return node;
-            if (node.type === "model" || node.type === "agent" || node.type === "delegated") {
-              return { ...node, prompt: [conversation.system.trim(), node.prompt].filter(Boolean).join("\n\n") };
-            }
-            return node;
-          }),
-        };
-        const graph = applyResponseModeToGraph(graphWithSystem, state.responseMode);
-        const customBlocks = applyResponseModeToCustomBlocks(state.customBlocks.map((block) => block.action.kind === "model" && conversation.system.trim()
-          ? { ...block, action: { ...block.action, prompt: [conversation.system.trim(), block.action.prompt].filter(Boolean).join("\n\n") } }
-          : block), state.responseMode);
-        const result = await streamPipelineEvents(graph, customBlocks, serializedInput, chatOutputTokens, controller);
+        const { graph, customBlocks } = chatPipelineGraph(state, conversation, selectedPipeline);
+        const result = state.runSettings.background
+          ? await runPipelineInBackground(graph, customBlocks, serializedInput, chatOutputTokens, controller, id, selectedPipeline)
+          : await streamPipelineEvents(graph, customBlocks, serializedInput, chatOutputTokens, controller);
         responseText = result.text; responseUsage = result.usage; responseName = selectedPipeline.name;
+        if (backgroundRunRef.current && state.runSettings.notifyBrowser) notifyRunFinished(`Whittle: "${selectedPipeline.name}" finished`, responseText);
       } else {
         const response = await fetch("/api/pipeline", {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
@@ -609,22 +554,15 @@ export function PipelineStudio() {
         if (typeof data.text !== "string") throw new Error("The model returned no response.");
         responseText = data.text; responseUsage = data.usage; responseName = chatModel!.name;
       }
-      const reply = newChatMessage("assistant", responseText, responseName, responseUsage);
-      updateConversation({ messages: [...messages, reply] }, id);
-      // A reply carrying a full HTML document becomes a versioned artifact for this conversation.
-      const artifactHtml = extractHtmlDocument(responseText);
-      if (artifactHtml && artifactHtml.length <= LIMITS.textChars) {
-        setState((prev) => ({ ...prev, artifacts: saveArtifact(prev.artifacts, {
-          conversationId: id, kind: "html", text: artifactHtml,
-          title: conversation.title.trim() || text.slice(0, 48) || "Untitled artifact",
-        }).artifacts }));
-        setArtifactPanelOpen(true);
-      }
-      setStatus(artifactHtml && artifactHtml.length > LIMITS.textChars ? "Response received, but the HTML artifact exceeds the size limit and was not saved." : "Response received.");
+      deliverReply(id, messages, responseText, responseName, responseUsage, conversation.title.trim() || text.slice(0, 48));
     } catch (e) {
-      if (controller.signal.aborted) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
+      // Leaving the page stops following a background run, not the run itself: keep it pending to reconnect later.
+      if (controller.signal.aborted && backgroundRunRef.current && !userStoppedRef.current) keepPending = true;
+      else if (controller.signal.aborted || userStoppedRef.current) { settleRunningNodes("stopped"); setStatus("Response stopped. You can retry the last message."); }
       else { settleRunningNodes("failed"); setError(e instanceof Error ? e.message : "Chat request failed."); setStatus("Chat request failed."); }
     } finally {
+      if (backgroundRunRef.current && !keepPending) updateConversation({ pendingRun: undefined }, id);
+      backgroundRunRef.current = null; userStoppedRef.current = false;
       requestRef.current = null; setBusy(null); setActiveNodeId(undefined);
       if (chatUsesPipeline && chatPipeline?.id !== state.activePipelineId) {
         setSelectedId(null); setNodeStatuses({}); setOutputs({});
@@ -687,22 +625,6 @@ export function PipelineStudio() {
 
   const selectedOutput = selectedId && Object.hasOwn(outputs, selectedId) ? outputs[selectedId] : undefined;
   const selectedWorkerInputs = selectedId && workerInputPipelineId === (monitorChatPipeline?.id ?? state.activePipelineId) ? workerInputs[selectedId] ?? [] : [];
-  const selectedDelegation = selectedNode?.type === "delegated" ? resolveDelegatedModels(selectedNode, state.models) : undefined;
-  const leaderPool = selectedNode?.leaderPool ?? [];
-  const workerPool = selectedNode?.workerPool ?? [];
-  const settingsFields = <>
-    <Field label="Max retries per Check" hint={`Maximum retries after a failed check (up to ${LIMITS.checkRetries}).`}>
-      <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={!!busy}
-        onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
-    </Field>
-    <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
-    <details><summary>Advanced</summary>
-    <Field label="Output token reservation" hint="Auto reserves up to 4096 tokens per pipeline call (at most half the model window), or 512 for Minimal / 4096 for Detailed direct chat, clamped to estimated remaining context. Longer pipeline outputs can increase costs. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
-    <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
-    {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={!!busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
-    </details>
-  </>;
-
   return (
     <div className={s.studio}>
       <header className={s.header}>
@@ -711,11 +633,12 @@ export function PipelineStudio() {
         <nav className={s.tabs} aria-label="Studio views">
           <button className={tab === "chat" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("chat"); setError(""); }}>Chat</button>
           <button className={tab === "pipeline" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("pipeline"); setError(""); }}>Pipelines</button>
+          <button className={tab === "runs" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("runs"); setError(""); }}>Runs</button>
           <button className={tab === "settings" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("settings"); setError(""); }}>Settings</button>
         </nav>
         <div className={s.headerActions}>
           <span className={s.localBadge}>LOCAL WORKSPACE</span>
-          <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : tab === "settings" ? "Settings" : "Inspector"}</button>
+          {(tab === "chat" || tab === "pipeline") && <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : "Inspector"}</button>}
           <button className={s.primaryButton} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
         </div>
       </header>
@@ -724,8 +647,9 @@ export function PipelineStudio() {
         {sidebarOpen && <button className={s.scrim} aria-label="Close library" onClick={() => setSidebarOpen(false)} />}
         <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
-          {tab === "settings" && <p className={s.sidebarHint}>Settings apply to runs in this workspace.</p>}
+          {(tab === "settings" || tab === "runs") && <p className={s.sidebarHint}>{tab === "runs" ? "Run history is kept by the server, so it is shared by every browser that opens this Whittle server." : "Settings apply to runs in this workspace."}</p>}
           {tab === "pipeline" ? <>
+            {SHOW_PIPELINE_TEMPLATES && <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
             <BlueprintGallery models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onCreate={(pipeline) => {
               if (busy || state.pipelines.length >= 100) return;
@@ -733,316 +657,64 @@ export function PipelineStudio() {
               setState((previous) => ({ ...previous, pipelines: [...previous.pipelines, unsaved] }));
               selectPipeline(unsaved);
             }} />
-            <div className={s.pipelineLibrary}>
-              <div className={s.sectionTitle}>Pipelines <span>{state.pipelines.length}</span></div>
-                <div className={s.savedPipelineList}>{state.pipelines.map((pipeline) => <button key={pipeline.id} className={`${s.savedPipeline} ${pipeline.id === (monitorChatPipeline?.id ?? state.activePipelineId) ? s.savedPipelineActive : ""}`} disabled={!!busy || generatingPipeline} onClick={() => selectPipeline(pipeline)}>
-                 <strong>{pipeline.name || "Untitled pipeline"}{!isPipelineSaved(pipeline) && " (unsaved)"}</strong><small>{pipeline.graph.nodes.filter((node) => node.type === "model").length} model &middot; {pipeline.graph.nodes.filter((node) => node.type === "delegated").length} delegated &middot; {pipeline.graph.nodes.filter((node) => node.type === "custom").length} custom &middot; {pipeline.graph.nodes.length} blocks</small>
-              </button>)}</div>
-              <div className={s.pipelineListActions}><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New pipeline</button><button disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate active</button></div>
-            </div>
-            <p className={s.sidebarHint}>Click to add. Drag onto the canvas to place.</p>
-            <div className={s.blockList}>{BLOCKS.map((block) => <button key={block.type} className={s.paletteItem} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline}
-              onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: block.type }))} onClick={() => addNode(block.type)}>
-              <span className={`${s.blockMark} ${s[block.type]}`}>{block.mark}</span><span><strong>{block.label}</strong><small>{block.detail}</small></span><span className={s.plus}>+</span>
-            </button>)}</div>
-            <div className={s.customBlockLibrary}>
-              <div className={s.sectionTitle}>Custom blocks <span>{state.customBlocks.length}</span></div>
-              <p className={s.customBlockHint}>Build reusable model, text, math, API, or cost steps. Model prompts do not browse automatically; HTTP blocks call only the API you configure.</p>
-              {state.customBlocks.map((block) => <div className={s.customBlockRow} key={block.id}>
-                <button className={s.customBlockAdd} title={`Add ${block.name} block`} disabled={!!busy || generatingPipeline} draggable={!busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "custom", customBlockId: block.id, label: block.name }))} onClick={() => addCustomBlock(block)}>
-                  <span className={`${s.blockMark} ${s.customMark}`} aria-hidden="true">{block.action.kind === "model" ? "AI" : block.action.kind === "template" ? "TXT" : block.action.kind === "math" ? "123" : block.action.kind === "check" ? "CHK" : block.action.kind === "http" ? "API" : "$"}</span><span><strong>{block.name}</strong><small>{customBlockKind(block)}</small></span>
-                </button>
-                <button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit custom block ${block.name}`} onClick={() => setCustomBlockEditor(block.id)}>Edit</button>
-              </div>)}
-              {state.customBlocks.length === 0 && <p className={s.emptyNote}>No custom steps yet. Create a model, text, math, HTTP, or cost block.</p>}
-              <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.customBlocks.length >= 64} onClick={() => setCustomBlockEditor("new")}>+ Create custom block</button>
-            </div>
-          </> : tab === "settings" ? null : <>
-            <button className={s.newChat} disabled={!!busy || !ready} onClick={createConversation}>+ New conversation</button>
-            <input className={s.search} aria-label="Search conversations" placeholder="Search conversations..." value={search} onChange={(e) => setSearch(e.target.value)} />
-            <div className={s.conversationList}>
-              {state.conversations.filter((c) => `${c.title} ${c.messages.map((m) => m.content).join(" ")}`.toLowerCase().includes(search.toLowerCase())).map((c) => <div key={c.id} className={`${s.conversationRow} ${c.id === conversation?.id ? s.activeConversation : ""}`}>
-                <button disabled={!!busy} onClick={() => { setState((p) => ({ ...p, activeConversationId: c.id })); setDraft(""); setError(""); setSidebarOpen(false); }}><strong>{c.title}</strong><small>{c.messages.length} messages</small></button>
-                <button className={s.deleteChat} disabled={!!busy} aria-label={`Delete ${c.title}`} onClick={() => {
-                  if (!window.confirm(`Delete "${c.title}" and its messages?`)) return;
-                  setState((p) => ({ ...p, conversations: p.conversations.filter((item) => item.id !== c.id), activeConversationId: p.activeConversationId === c.id ? p.conversations.find((item) => item.id !== c.id)?.id ?? null : p.activeConversationId }));
-                }}>&times;</button>
-              </div>)}
-              {state.conversations.length === 0 && <p className={s.emptyNote}>Your conversations will appear here. Saved in this browser only.</p>}
-            </div>
+            </>}
+            <PipelineLibrary state={state} activeId={monitorChatPipeline?.id ?? state.activePipelineId} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
+              pipelineSearch={pipelineSearch} setPipelineSearch={setPipelineSearch} starredOnly={starredOnly} setStarredOnly={setStarredOnly}
+              onSelect={selectPipeline} onToggleStar={toggleStar} onCreate={createPipeline} sharing={sharing} />
+            <BlockPalette busy={!!busy} generatingPipeline={generatingPipeline} onAdd={(type) => addNode(type)} />
+            <CustomBlockLibrary customBlocks={state.customBlocks} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} onAdd={addCustomBlock} onEdit={setCustomBlockEditor} onCreate={() => setCustomBlockEditor("new")} />
+          </> : tab === "settings" || tab === "runs" ? null : <>
+            <ConversationList state={state} setState={setState} conversation={conversation} busy={!!busy} ready={ready} search={search} setSearch={setSearch} onCreate={createConversation}
+              onOpen={(id) => { setState((p) => ({ ...p, activeConversationId: id })); setDraft(""); setError(""); setSidebarOpen(false); }} />
           </>}
-          <div className={s.modelLibrary}>
-            <div className={s.sectionTitle}>Your models <span>{state.models.length}</span></div>
-            {state.models.map((model) => <div key={model.id} className={s.modelRow}>
-              <button disabled={!!busy || generatingPipeline} draggable={tab === "pipeline" && !busy && !generatingPipeline} onDragStart={(e) => e.dataTransfer.setData("application/x-pipeline-node", JSON.stringify({ type: "model", modelId: model.id }))}
-                onClick={() => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} title={tab === "pipeline" ? `Add ${model.name} block` : `Use ${model.name} directly`}>
-                <span className={`${s.blockMark} ${s.model}`}>AI</span><span><strong>{model.name}</strong><small>{model.model}</small></span>
-              </button><button className={s.modelSettings} disabled={!!busy || generatingPipeline} aria-label={`Edit ${model.name}`} onClick={() => setModelEditor(model.id)}>...</button>
-            </div>)}
-            {state.models.length === 0 && <p className={s.emptyNote}>No built-in models. Connect the models you want to use.</p>}
-            <button className={s.addModel} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
-          </div>
-          <div className={s.storageActions}><span>Autosaved locally</span></div>
+          <ModelLibrary models={state.models} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} pipelineTab={tab === "pipeline"} onEdit={setModelEditor} onAdd={() => setModelEditor("new")}
+            onUse={(model) => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} />
+          <div className={s.storageActions}><span>{storageLocked ? "Not saving: saved workspace unreadable" : changedElsewhere ? "Not saving: changed in another tab" : "Autosaved locally"}</span></div>
         </aside>
 
         <main className={s.main}>
-          {tab === "settings" ? <>
-            <div className={s.pageToolbar}>
-              <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
-            </div>
-            <fieldset disabled={!!busy} className={`${s.fieldset} ${s.settingsPanel}`} aria-label="Global run settings">
-              {settingsFields}
-            </fieldset>
-            <div className={s.settingsPanel}><RunGoalsControls value={runMetrics.goals} onChange={runMetrics.setGoals} disabled={!!busy || !ready} /></div>
-          </> : tab === "pipeline" ? <>
-            <div className={s.pageToolbar}>
-              {monitorChatPipeline
-                ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorChatPipeline.name}</h1></div>
-                : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={!!busy} onChange={(e) => updatePipelineName(e.target.value)} /></div>}
-              <div className={s.toolbarActions}>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !canUndo} onClick={undoGraph} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(false)}>+ New</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onClick={() => createPipeline(true)}>Duplicate</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} onClick={savePipeline}>Save</button>
-                <button className={s.deletePipelineButton} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length <= 1} onClick={deletePipeline}>Delete</button>
-                <button className={s.ghostButton} disabled={!!busy || generatingPipeline || !ready} onClick={() => { if (window.confirm("Reset this pipeline? Models and conversations will be kept.")) { changeGraph(defaultGraph()); setSelectedId(null); } }}>Reset</button>
-              </div>
-            </div>
-            <PipelineCanvas graph={canvasGraph} models={state.models} customBlocks={state.customBlocks} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} onChange={changeGraph} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun} disabled={!!busy || generatingPipeline || !ready} onAddModel={() => setModelEditor("new")} onAddNode={addNode} />
-          </> : <>
-            <div className={s.pageToolbar}>
-              <div><span className={s.eyebrow}>PROMPTING WORKSPACE</span><h1>{conversation?.title || "Your next conversation"}</h1></div>
-              <div className={s.chatExecution}>
-                <label><span>Run with</span><select aria-label="Chat execution" disabled={!!busy || !conversation} value={conversation?.pipelineId ?? ""} onChange={(e) => updateConversation({ pipelineId: e.target.value || null })} className={s.modelSelect}>
-                  <option value="">Direct model</option>{chatPipelineUnsaved && <option value={chatPipeline!.id} disabled>{chatPipeline!.name || "Untitled pipeline"} (unsaved)</option>}{savedPipelines.length > 0 && <optgroup label="Saved pipelines">{savedPipelines.map((pipeline) => <option key={pipeline.id} value={pipeline.id}>{pipeline.name || "Untitled pipeline"}</option>)}</optgroup>}
-                </select></label>
-                {!chatUsesPipeline && <label><span>Model</span><select aria-label="Chat model" disabled={!!busy || !conversation} value={conversation?.modelId ?? ""} onChange={(e) => updateConversation({ modelId: e.target.value })} className={s.modelSelect}>
-                  <option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                </select></label>}
-                <button className={s.ghostButton} onClick={() => setArtifactPanelOpen((open) => !open)}>Artifacts ({state.artifacts.length})</button>
-              </div>
-            </div>
-            <div className={s.chatDock}>
-            <div className={s.chatColumn}>
-            <div className={s.chatScroll}>
-              {!conversation || conversation.messages.length === 0 ? <div className={s.chatWelcome}>
-                <span className={s.welcomeMark}>_</span><span className={s.eyebrow}>A LITTLE ROOM TO THINK</span><h2>Start with a question.<br /><span>Keep the context.</span></h2>
-                <p>Choose a saved pipeline or a single model. Each conversation keeps its own history, instructions, and execution choice.</p>
-                {!conversation ? <button className={s.primaryButton} onClick={createConversation} disabled={!!busy || !ready}>+ New conversation</button> : state.models.length === 0 ? <button className={s.primaryButton} onClick={() => setModelEditor("new")}>+ Add your first model</button> : <p className={s.welcomeHint}>Choose how to run this conversation above, then type below.</p>}
-              </div> : <ChatMessageList
-                messages={conversation.messages}
-                onCopy={(content) => { void navigator.clipboard.writeText(content).then(() => setStatus("Message copied.")).catch(() => setStatus("Clipboard unavailable in this browser.")); }}
-                getSecrets={() => [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : [])}
-              />}
-              {busy === "chat" && <div className={s.thinking} role="status"><span />{status}</div>}
-              <div ref={endRef} />
-            </div>
-            <div className={s.composerArea}>
-              {chatPipelineUnsaved && <p role="status">This pipeline has unsaved changes. Save it in the Pipeline editor before sending or retrying, or select another execution option.</p>}
-              {conversation?.messages.at(-1)?.role === "user" && !busy && <button className={s.retryButton} disabled={chatPipelineUnsaved} onClick={() => void sendMessage(true)}>Retry last message</button>}
-              <form className={s.composer} onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
-                {currentAttachments.length > 0 && <div className={s.attachmentRow} role="list">{currentAttachments.map((file, index) => <span key={`${file.name}:${index}`} className={s.attachmentChip} role="listitem" aria-label={file.name}><span className={s.attachmentName} title={`${file.text.length.toLocaleString()} characters of extracted text`}>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} disabled={!!busy || extractingFile} onClick={() => removeAttachment(index)}>&times;</button></span>)}</div>}
-                <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? chatUsesPipeline ? "Message your pipeline..." : "Message your model..." : "Create a conversation to start chatting"} value={draft} disabled={!conversation || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => setDraft(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendMessage(); } }} />
-                <input ref={attachmentRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" aria-label="Choose file for chat" hidden onChange={(event) => void attachFile(event.target.files?.[0])} />
-                <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} onClick={() => attachmentRef.current?.click()}>{extractingFile ? "Reading file..." : "Attach file"}</button>
-                <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} aria-expanded={showMath} onClick={() => setShowMath((open) => !open)}>Math</button>
-                {showMath && <div className={s.mathTools} aria-label="Math input tools">
-                  <div className={s.mathButtons}>
-                    {["±", "×", "÷", "≤", "≥", "≠", "∞", "π", "θ", "∑", "∫", "√"].map((symbol) => <button type="button" key={symbol} aria-label={`Insert ${symbol}`} disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath(symbol)}>{symbol}</button>)}
-                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\(", "\\)", "x^2")}>Inline formula</button>
-                    <button type="button" disabled={!conversation || !!busy || extractingFile} onClick={() => insertMath("\\[", "\\]", "\\frac{a}{b}")}>Display formula</button>
-                  </div>
-                  <small>Type Unicode symbols or LaTeX using \( ... \), \[ ... \], $...$ or $$...$$. Select text before inserting a formula to wrap it.</small>
-                  {draft && <div className={s.mathPreview}><strong>Preview</strong><div className={s.messageText}><MathText text={draft} /></div></div>}
-                </div>}
-                <div className={s.composerBottom}><span>{chatUsesPipeline ? chatPipeline?.name || "Pipeline unavailable" : chatModel?.name || "No model selected"}</span>{busy === "chat" ? <button type="button" className={s.stopButton} onClick={stop}>Stop</button> : <button className={s.sendButton} disabled={!!busy || extractingFile || (!draft.trim() && !currentAttachments.length) || !conversation || (chatUsesPipeline ? !chatPipeline || chatPipelineUnsaved : !chatModel)}>Send &uarr;</button>}</div>
-              </form>
-              <div className={s.composerNote}><button onClick={() => setInspectorOpen(true)}>Context: ~{contextTokens.toLocaleString()} tokens{chatWindow ? ` / ${chatWindow.toLocaleString()}` : ""}</button><span>Enter to send &middot; Shift+Enter for a new line</span></div>
-              {!!nextFit?.excluded && <p role="status">{nextFit.excluded} older {nextFit.excluded === 1 ? "message is" : "messages are"} excluded from the next request to fit the selected history and context limits. They remain in the chat log.</p>}
-              {chatEstimate && <p className={s.composerEstimate} aria-label="Estimated run cost">Rough run estimate: {formatEstimate(chatEstimate)} &middot; {chatEstimate.calls} {chatEstimate.calls === 1 ? "model call" : "model calls"} &middot; {chatEstimate.inputTokens.toLocaleString()} in / {chatEstimate.outputTokens.toLocaleString()} out</p>}
-            </div>
-            </div>
-            {artifactPanelOpen && <ArtifactPanel key={state.artifacts.map((artifact) => `${artifact.id}:${artifact.updatedAt}:${artifact.versions.length}`).join("|")} artifacts={state.artifacts} activeConversationId={state.activeConversationId} onClose={() => setArtifactPanelOpen(false)} onDelete={deleteArtifact} getSecrets={() => [...state.models, ...state.customBlocks].flatMap((item) => item.apiKey ? [item.apiKey] : [])} />}
-            </div>
-          </>}
+          {tab === "runs" ? <RunsView state={state} onResume={resumeFromHistory}
+            onOpenConversation={(id) => { if (busy) return; setState((previous) => ({ ...previous, activeConversationId: id })); setTab("chat"); }} />
+          : tab === "settings" ? <SettingsView state={state} setState={setState} busy={!!busy} setError={setError} onRestore={restoreWorkspace} />
+          : tab === "pipeline" ? <PipelineEditorView state={state} openTabs={openTabs} activePipeline={activePipeline} monitorPipeline={monitorChatPipeline} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready}
+            canUndo={canUndo} canRedo={canRedo} onRedo={redoGraph} onSelectPipeline={selectPipeline} onCloseTab={closeTab} onRename={updatePipelineName} onEditDetails={() => { setSelectedId(null); setInspectorOpen(true); }}
+            onUndo={undoGraph} onDelete={deletePipeline} onSave={savePipeline} changeGraph={changeGraph} onDeselect={() => setSelectedId(null)}
+            canvasGraph={canvasGraph} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); if (id) setInspectorOpen(true); }} activeNodeId={activeNodeId} nodeStatuses={nodeStatuses} outputs={outputs} runStats={canvasRun}
+            onAddModel={() => setModelEditor("new")} onAddNode={addNode} />
+          : <ChatView state={state} conversation={conversation} busy={busy} ready={ready} status={status} setStatus={setStatus} onChange={updateConversation}
+            usesPipeline={chatUsesPipeline} pipeline={chatPipeline} pipelineUnsaved={chatPipelineUnsaved} savedPipelines={savedPipelines} model={chatModel}
+            artifactPanelOpen={artifactPanelOpen} setArtifactPanelOpen={setArtifactPanelOpen} onDeleteArtifact={deleteArtifact}
+            onCreateConversation={createConversation} onAddModel={() => setModelEditor("new")} onSend={(retry) => void sendMessage(retry)} onStop={stop}
+            attachments={currentAttachments} extractingFile={extractingFile} onAttachFile={(file) => void attachFile(file)} onRemoveAttachment={removeAttachment}
+            draft={draft} onDraftChange={(text) => { if (!conversation) startConversationWith(text); else setDraft(text); }}
+            showMath={showMath} setShowMath={setShowMath} onInsertMath={insertMath} onOpenContext={() => setInspectorOpen(true)}
+            contextTokens={contextTokens} contextWindow={chatWindow} excluded={nextFit?.excluded ?? 0} estimate={chatEstimate}
+            endRef={endRef} draftRef={draftRef} attachmentRef={attachmentRef} />}
           <RunSummary run={runMetrics.run} />
+          {storageLocked && <div className={s.storageLocked} role="alert">
+            <span><strong>Your saved workspace could not be loaded, so nothing is being saved.</strong> It may be from a newer or older version of Whittle. Download it to keep a copy, then start fresh or restore a backup (Settings).</span>
+            <span className={s.storageLockedActions}>
+              <button type="button" onClick={downloadUnreadableStorage}>Download saved data</button>
+              <button type="button" onClick={() => { unlockStorage(); setStatus("Started fresh. The unreadable data was kept in browser storage when there was room."); }}>Start fresh and save</button>
+            </span>
+          </div>}
+          {changedElsewhere && !storageLocked && <div className={s.storageLocked} role="alert">
+            <span><strong>Whittle is open in another tab, which saved changes to this workspace.</strong> This tab has stopped saving so it does not overwrite them. Reload to continue here.</span>
+            <span className={s.storageLockedActions}><button type="button" onClick={() => window.location.reload()}>Reload</button></span>
+          </div>}
           {error && <div className={s.error} role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}>&times;</button></div>}
         </main>
 
-        {inspectorOpen && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
+        {inspectorOpen && (tab === "chat" || tab === "pipeline") && <aside className={s.inspector} aria-label={tab === "pipeline" ? "Block inspector" : tab === "chat" ? "Conversation context" : "Run settings"}>
           <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Inspector" : tab === "chat" ? "Context window" : "Run settings"}</span><button className={s.closeButton} onClick={() => setInspectorOpen(false)} aria-label="Close inspector">&times;</button></div>
           <div className={s.inspectorBody}>
-            {tab === "settings" ? <fieldset disabled={!!busy} className={s.fieldset} aria-label="Global run settings">{settingsFields}</fieldset> : tab === "pipeline" ? <>
-              {selectedNode ? <fieldset disabled={!!busy} className={s.fieldset}>
-                <span className={s.eyebrow}>{selectedNode.type === "delegated" ? "MODEL" : selectedNode.type.toUpperCase()} BLOCK</span>
-                <Field label="Block name"><input value={selectedNode.label} maxLength={128} onChange={(e) => updateNode({ label: e.target.value })} /></Field>
-                {(selectedNode.type === "model" || selectedNode.type === "delegated") && <Field label="Mode" hint={selectedNode.type === "delegated" ? "Legacy Team blocks cannot run. Convert this block to Orchestrator and connect Worker blocks." : "Orchestrators assign tasks to directly connected Worker blocks. Workers run in parallel; an Assembler combines their results."}><select value={selectedNode.type === "delegated" ? "legacy" : selectedNode.modelMode ?? "single"} onChange={(e) => { if (e.target.value !== "legacy") setModelMode(e.target.value as "single" | "orchestrator" | "worker" | "assembler"); }}>{selectedNode.type === "delegated" && <option value="legacy">Legacy Team (cannot run)</option>}<option value="single">Single model</option><option value="orchestrator">Orchestrator</option><option value="worker">Worker</option><option value="assembler">Assembler</option></select></Field>}
-                {(selectedNode.type === "model" || selectedNode.type === "agent" || selectedNode.type === "delegated" || (selectedNode.type === "custom" && selectedCustomBlock?.action.kind === "model")) && <Field label="Reasoning effort" hint={selectedNode.type === "delegated" ? "Applies to all team calls. Support varies by model; reasoning uses output tokens and can increase cost." : "Support varies by model and provider. Reasoning uses output tokens and can increase cost."}>
-                  <select value={selectedNode.effort ?? ""} onChange={(e) => updateNode({ effort: (e.target.value || undefined) as PipelineNode["effort"] })}>
-                    <option value="">Provider default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Xhigh</option><option value="max">Max</option>
-                  </select>
-                </Field>}
-                {selectedNode.type === "agent" && <>
-                  <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
-                  <Field label="Instructions" hint="Optional. The block's input is always sent as the user message; the chosen model then decides which tools to call, if any."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task the agent should work on..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  <Field label="Max model calls in block" hint={`The step budget for the whole block (1-${LIMITS.agentMaxSteps}). The final answer is itself one call, so tool use gets at most one less. Exceeding it fails the run with an explicit error.`}><input type="number" min={1} max={LIMITS.agentMaxSteps} value={selectedNode.maxSteps ?? DEFAULT_AGENT_STEPS} onChange={(e) => updateNode({ maxSteps: Math.max(1, Math.min(LIMITS.agentMaxSteps, Math.floor(Number(e.target.value)) || 1)) })} /></Field>
-                </>}
-                {selectedNode.type === "model" && <>
-                  <Field label="Model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateNode({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
-                  <Field label="Instructions" hint={selectedNode.modelMode === "orchestrator" ? `Connect Worker blocks directly to this block. Connected workers: ${state.graph.edges.filter((edge) => edge.from === selectedNode.id && state.graph.nodes.some((n) => n.id === edge.to && n.type === "model" && n.modelMode === "worker")).length}.` : selectedNode.modelMode === "worker" ? "Receives the assigned task and original input from its Orchestrator." : selectedNode.modelMode === "assembler" ? "Receives the joined worker results and combines them into a complete answer." : "Previous block output is always sent as the user message."}><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Summarize, review, transform..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  {selectedNode.modelMode === "orchestrator" && <div className={s.delegationSection}><span className={s.delegationTitle}>Connected workers</span>{state.graph.edges.filter((edge) => edge.from === selectedNode.id).map((edge) => state.graph.nodes.find((n) => n.id === edge.to)).filter((n): n is PipelineNode => !!n && n.type === "model" && n.modelMode === "worker").map((worker) => <small key={worker.id}>{worker.label || "Worker"} · {state.models.find((model) => model.id === worker.modelId)?.name ?? "Model unavailable"}</small>)}</div>}
-                </>}
-                {selectedNode.type === "delegated" && <>
-                  <Field label="Instructions" hint="Optional instructions for the leader and workers."><textarea rows={6} maxLength={LIMITS.templateChars} placeholder="Describe the task..." value={selectedNode.prompt ?? ""} onChange={(e) => updateNode({ prompt: e.target.value })} /></Field>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Leader</span>
-                    <small>Plans worker roles and synthesizes their reports. Auto ranks your candidate list purely by token cost.</small>
-                    <Field label="Leader mode"><select value={selectedNode.leaderAuto ?? "specific"} onChange={(e) => {
-                      const value = e.target.value;
-                      if (value === "specific") updateDelegated({ modelId: selectedNode.modelId ?? state.models[0]?.id ?? "" }, ["leaderAuto"]);
-                      else updateDelegated({ leaderAuto: value as DelegationAuto, ...(leaderPool.length ? {} : { leaderPool: state.models.map((model) => model.id) }) }, ["modelId"]);
-                    }}>
-                      <option value="specific">Specific model</option>
-                      <option value="cheap">Auto · cheapest</option>
-                      <option value="value">Auto · cost effective</option>
-                      <option value="performance">Auto · strongest</option>
-                    </select></Field>
-                    {selectedNode.leaderAuto === undefined
-                      ? <Field label="Leader model"><select value={selectedNode.modelId ?? ""} onChange={(e) => updateDelegated({ modelId: e.target.value })}><option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name} · {formatTokenCost(m)}</option>)}</select></Field>
-                      : <>
-                        <details className={s.poolMenu}>
-                          <summary>Choose the leader model list · {leaderPool.length} selected</summary>
-                          <div className={s.poolList}>{state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                            <input type="checkbox" checked={leaderPool.includes(model.id)} onChange={(e) => updateDelegated({ leaderPool: e.target.checked ? [...leaderPool, model.id] : leaderPool.filter((id) => id !== model.id) })} />
-                            <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                          </label>)}
-                            {state.models.length === 0 && <p>No models are configured yet.</p>}
-                          </div>
-                        </details>
-                        <p className={s.resolvedNote}>Auto uses the <strong>{AUTO_STRATEGY_LABELS[selectedNode.leaderAuto]}</strong> candidate: {selectedDelegation?.leader?.name ?? "no usable candidates"}</p>
-                      </>}
-                  </div>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Workers</span>
-                    <small>AI-created workers run in parallel. Auto picks one model for every worker from your candidate list.</small>
-                    <Field label="Worker mode"><select value={selectedNode.workerAuto ?? "specific"} onChange={(e) => {
-                      const value = e.target.value;
-                      if (value === "specific") updateDelegated({ workerModelIds: selectedNode.workerModelIds?.length ? selectedNode.workerModelIds : state.models.map((model) => model.id) }, ["workerAuto"]);
-                      else updateDelegated({ workerAuto: value as DelegationAuto, ...(workerPool.length ? {} : { workerPool: state.models.map((model) => model.id) }) }, ["workerModelIds"]);
-                    }}>
-                      <option value="specific">Specific models</option>
-                      <option value="cheap">Auto · cheapest</option>
-                      <option value="value">Auto · cost effective</option>
-                      <option value="performance">Auto · strongest</option>
-                    </select></Field>
-                    {selectedNode.workerAuto === undefined
-                      ? <div className={s.workerModelChooser}>
-                        <span className={s.workerModelTitle}>Allowed worker models</span>
-                        <small>The coordinator assigns each generated worker to one of these models.</small>
-                        {state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                          <input type="checkbox" checked={(selectedNode.workerModelIds ?? []).includes(model.id)} onChange={(e) => {
-                            const selected = (selectedNode.workerModelIds ?? []).filter((id) => state.models.some((item) => item.id === id));
-                            updateDelegated({ workerModelIds: e.target.checked ? [...selected, model.id] : selected.filter((id) => id !== model.id) });
-                          }} />
-                          <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                        </label>)}
-                        {state.models.length === 0 && <><p>No models are configured yet.</p><button type="button" className={s.ghostButton} onClick={() => setModelEditor("new")}>+ Add a model</button></>}
-                      </div>
-                      : <>
-                        <details className={s.poolMenu}>
-                          <summary>Choose the worker model list · {workerPool.length} selected</summary>
-                          <div className={s.poolList}>{state.models.map((model) => <label key={model.id} className={s.workerModelOption}>
-                            <input type="checkbox" checked={workerPool.includes(model.id)} onChange={(e) => updateDelegated({ workerPool: e.target.checked ? [...workerPool, model.id] : workerPool.filter((id) => id !== model.id) })} />
-                            <span><strong>{model.name}</strong><small>{model.model} · {formatTokenCost(model)}</small></span>
-                          </label>)}
-                            {state.models.length === 0 && <p>No models are configured yet.</p>}
-                          </div>
-                        </details>
-                        <p className={s.resolvedNote}>Auto uses the <strong>{AUTO_STRATEGY_LABELS[selectedNode.workerAuto]}</strong> candidate: {selectedDelegation?.workers[0]?.name ?? "no usable candidates"}</p>
-                      </>}
-                  </div>
-                  <div className={s.delegationSection}>
-                    <span className={s.delegationTitle}>Validator</span>
-                    <small>Reviews and corrects the coordinator&apos;s complete draft. This is static model review; code is not executed.</small>
-                    <Field label="Validator model"><select value={selectedNode.validatorModelId ?? ""} onChange={(e) => updateDelegated({ validatorModelId: e.target.value || undefined })}>
-                      <option value="">Use leader model{selectedDelegation?.leader ? ` · ${selectedDelegation.leader.name}` : ""}</option>
-                      {state.models.map((m) => <option key={m.id} value={m.id}>{m.name} · {formatTokenCost(m)}</option>)}
-                    </select></Field>
-                  </div>
-                  <Field label="Worker cap" hint={`Ceiling only. The leader chooses the exact count from 1 to ${selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS}; the hard limit is ${LIMITS.delegatedWorkers}.`}><input type="number" min={1} max={LIMITS.delegatedWorkers} value={selectedNode.maxWorkers ?? DEFAULT_DELEGATED_WORKERS} onChange={(e) => updateNode({ maxWorkers: Math.max(1, Math.min(LIMITS.delegatedWorkers, Number(e.target.value) || 1)) })} /></Field>
-                  <p className={s.delegationNote}>The leader plans parallel work and assembles a draft for the validator. Worker output requests share an 8,192-token budget; coordinator and validator requests are capped at 8,192 tokens each. Validation is text-only and cannot run code. Auto modes rank models by token cost. Each run uses one planning call, one per worker, one synthesis call, and one validator call; planning may retry once.</p>
-                </>}
-                {selectedNode.type === "condition" && <>
-                  <Field label="Comparison"><select value={selectedNode.condition ?? "contains"} onChange={(e) => updateNode({ condition: e.target.value as PipelineNode["condition"] })}><option value="contains">Contains</option><option value="not-contains">Does not contain</option><option value="equals">Equals</option></select></Field>
-                  <Field label="Literal text" hint="Case-sensitive. Matching output takes pass; otherwise fail. No invented confidence scores."><input value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
-                </>}
-                {selectedNode.type === "check" && (() => {
-                  const operator = selectedNode.checkOperator ?? "contains";
-                  const variableTarget = operator === "var-equal" || operator === "var-gt" || operator === "var-lt";
-                  return <>
-                    <Field label="Test" hint="Runs against the previous block's output. The fail edge re-runs an earlier block until the test passes or this block's retry budget is spent.">
-                      <select value={operator} onChange={(e) => updateNode({ checkOperator: e.target.value as PipelineNode["checkOperator"] })}>
-                        {Object.entries(CHECK_OPERATOR_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                      </select>
-                    </Field>
-                    {operator !== "non-empty" && <Field label={checkTargetLabel(operator)} hint={variableTarget
-                      ? "Name of an existing variable; the comparison is variable against the incoming output."
-                      : "Case-sensitive. Matching output takes pass; otherwise fail."}><input value={selectedNode.value ?? ""} maxLength={variableTarget ? 64 : 2048} onChange={(e) => updateNode({ value: e.target.value })} /></Field>}
-                    <Field label="Max retries on fail" hint={`Optional per-block retry budget for the fail edge, instead of the workspace default (${state.maxCheckRetries}). Leave blank to use the Settings value.`}>
-                      <input type="number" min={1} max={LIMITS.checkRetries} value={selectedNode.checkRetries ?? ""} placeholder={`Settings default (${state.maxCheckRetries})`}
-                        onChange={(e) => {
-                          const text = e.target.value;
-                          updateNode({ checkRetries: text === "" ? undefined : Math.max(1, Math.min(LIMITS.checkRetries, Number(text) || 1)) });
-                        }} />
-                    </Field>
-                    {operator === "non-empty" && <p className={s.sidebarHint}>Non-empty passes when the previous output is not blank.</p>}
-                  </>;
-                })()}
-                {selectedNode.type === "variable" && <>
-                  <Field label="Variable name" hint="Use letters, numbers, and underscores. Start with a letter or underscore."><input value={selectedNode.variable ?? ""} maxLength={64} onChange={(e) => updateNode({ variable: e.target.value })} /></Field>
-                  <Field label="Value template"><textarea rows={4} value={selectedNode.value ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => updateNode({ value: e.target.value })} /></Field>
-                </>}
-                {selectedNode.type === "output" && <Field label="Output template (optional)" hint="Leave empty to return the previous value."><textarea rows={4} value={selectedNode.prompt ?? ""} maxLength={LIMITS.templateChars} onChange={(e) => {
-                  const nodes = state.graph.nodes.map((n) => { if (n.id !== selectedNode.id) return n; const next = { ...n }; if (e.target.value) next.prompt = e.target.value; else delete next.prompt; return next; }); changeGraph({ ...state.graph, nodes });
-                }} /></Field>}
-                {selectedNode.type === "custom" && (selectedCustomBlock
-                  ? <div className={s.customInspector}>
-                    <span className={s.customType}>{customBlockKind(selectedCustomBlock)}</span>
-                    <strong>{selectedCustomBlock.name}</strong>
-                    <p>{customBlockSummary(selectedCustomBlock, state.models)}</p>
-                    {selectedCustomBlock.action.kind === "model" && <><span className={s.customInstructionLabel}>Model instructions</span><pre>{selectedCustomBlock.action.prompt || "No additional instructions."}</pre><small>Conversation system instructions are prepended only for chat runs.</small></>}
-                    <button type="button" className={s.ghostButton} onClick={() => setCustomBlockEditor(selectedCustomBlock.id)}>Edit custom block</button>
-                  </div>
-                  : <p className={s.emptyNote}>This custom block definition is missing. Restore it in the Custom blocks library before running the pipeline.</p>)}
-                {selectedNode.type === "start" && <p className={s.emptyNote}>The pipeline input enters here. Connect this block to a model or another block to begin.</p>}
-                {["model", "agent", "variable", "output"].includes(selectedNode.type) && <p className={s.templateHelp}>Templates: <code>{"{{input}}"}</code> original input, <code>{"{{value}}"}</code> previous output, or a named variable such as <code>{"{{result}}"}</code>. Blocks with saved output names store their output in those variables automatically.</p>}
-                <button className={s.dangerButton} onClick={() => { changeGraph({ nodes: state.graph.nodes.filter((n) => n.id !== selectedId), edges: state.graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId) }); setSelectedId(null); }}>Delete block</button>
-              </fieldset> : <p className={s.emptyNote}>Select a block to configure its model, instructions, or branching rules.</p>}
-              {selectedWorkerInputs.length > 0 && <section className={s.workerInputs} aria-label="Worker input">
-                <div className={s.sectionTitle}>Worker input <span>{busy === "chat" ? "LIVE" : "LAST RUN"}</span></div>
-                <small>Last {WORKER_INPUT_HISTORY} requests per worker, kept in page memory for this run. Inputs can contain private conversation text.</small>
-                {selectedWorkerInputs.map((entry, index) => <div key={`${index}:${entry.branchId ?? "1"}`} className={s.workerInputEntry}>
-                  <strong>Assignment {index + 1}{entry.branchId ? ` · branch ${entry.branchId}` : ""}</strong>
-                  <pre>{entry.assignment}</pre>
-                  <details><summary>Full request prepared for worker</summary>{entry.messages.map((message, messageIndex) => <div key={messageIndex}><strong>{message.role === "system" ? "System instructions" : message.role === "user" ? "User input (task and original input)" : message.role}</strong><pre>{message.content}</pre></div>)}</details>
-                </div>)}
-              </section>}
-              {selectedOutput !== undefined && <div className={s.stepOutput}><div className={s.sectionTitle}>Step output</div><pre>{selectedOutput || "(empty)"}</pre></div>}
-              <div className={s.validation}><span className={s.sectionTitle}>Graph check</span>{graphErrors.length ? graphErrors.map((item) => <p key={item}>{item}</p>) : <p className={s.valid}>Connected and ready to run.</p>}<small>Only connected blocks execute. Conditions and Checks follow one branch. Check fail edges can loop back; retries are bounded by the Settings limit.</small></div>
-            </> : conversation ? <>
-              <fieldset disabled={!!busy} className={s.fieldset}>
-                <Field label="Conversation title"><input value={conversation.title} maxLength={100} onChange={(e) => updateConversation({ title: e.target.value })} /></Field>
-                <Field label="System prompt" hint="Sent at the start of each request in this conversation."><textarea value={conversation.system} maxLength={LIMITS.templateChars} rows={6} placeholder="How should the model respond?" onChange={(e) => updateConversation({ system: e.target.value })} /></Field>
-                <Field label="Recent messages to include" hint={`${Math.max(0, conversation.messages.length - conversation.historyLimit)} older messages excluded from the next request. Logs are kept.`}><input type="number" min={1} max={200} value={conversation.historyLimit} onChange={(e) => updateConversation({ historyLimit: Math.max(1, Math.min(200, Number(e.target.value) || 1)) })} /></Field>
-              </fieldset>
-              <div className={s.contextCard}><div className={s.sectionTitle}>Next request <span>ESTIMATE</span></div><strong>~{contextTokens.toLocaleString()} <small>input tokens</small></strong><div className={s.meter}><span style={{ width: `${contextRatio}%`, background: contextRatio > 95 ? "#e5484d" : undefined }} /></div><p>{state.outputTokensMode === "auto" ? `Auto · up to ${chatOutputTokens.toLocaleString()} output tokens (${state.responseMode})` : `${chatOutputTokens.toLocaleString()} output tokens reserved per model call`}</p><p>{chatWindow ? `${chatWindow.toLocaleString()} token ${chatUsesPipeline ? "smallest configured model window" : "model window"}` : chatUsesPipeline ? "No model calls in the selected pipeline" : "Choose a model to set the window"}</p><small>{chatUsesPipeline ? `Includes the conversation history sent as pipeline input to ${chatPipeline?.name}. Pipeline steps may add context at runtime, so each call is checked again.` : "Includes your unsent draft."} Older messages are excluded when needed and remain in the chat log. Estimates are approximate.</small></div>
-              <button className={s.ghostButton} onClick={() => setShowContext(!showContext)}>{showContext ? "Hide" : "Inspect"} request context</button>
-              {showContext && <div className={s.contextPreview}>{chatUsesPipeline ? <>
-                {conversation.system.trim() && <details><summary>Conversation instructions</summary><pre>{conversation.system}</pre></details>}
-                  {chatPipelineModels.map(({ node, prompt, role }, index) => <details key={`${node.id}-${role}-${index}`}><summary>{node.label} · {role}</summary><pre>{[conversation.system.trim(), prompt].filter(Boolean).join("\n\n") || (role === "Coordinator" ? "Plans a worker team from the task at runtime." : role === "Worker model" ? "Worker role and assignment are generated by the coordinator at runtime." : "No system instructions")}</pre></details>)}
-                <details open><summary>Pipeline input &middot; ~{estimateTokens([{ role: "user", content: pipelineInput }]).toLocaleString()} tokens</summary><pre>{pipelineInput}</pre></details>
-              </> : nextContext.map((m, i) => <details key={i}><summary>{m.role} &middot; ~{estimateTokens([m]).toLocaleString()} tokens</summary><pre>{m.content}</pre></details>)}{context.length === 0 && !draft && <p className={s.emptyNote}>No context yet.</p>}</div>}
-            </> : <p className={s.emptyNote}>Create a conversation to configure its system prompt and inspect context.</p>}
+            {tab === "pipeline" ? <PipelineInspector node={selectedNode} customBlock={selectedCustomBlock} state={state} activePipeline={activePipeline} busy={!!busy} running={busy === "chat"}
+              changeGraph={changeGraph} onDeselect={() => setSelectedId(null)} onAddModel={() => setModelEditor("new")} onEditCustomBlock={setCustomBlockEditor}
+              onDetailsChange={updatePipelineDetails} workerInputs={selectedWorkerInputs} output={selectedOutput} graphErrors={graphErrors} />
+            : conversation ? <ChatContextInspector conversation={conversation} state={state} busy={!!busy} onChange={updateConversation} contextTokens={contextTokens} contextRatio={contextRatio}
+              outputTokens={chatOutputTokens} contextWindow={chatWindow} usesPipeline={chatUsesPipeline} pipeline={chatPipeline} pipelineModels={chatPipelineModels}
+              pipelineInput={pipelineInput} nextContext={nextContext} hasContext={context.length > 0} draft={draft} showContext={showContext} onToggleContext={() => setShowContext(!showContext)} />
+            : <p className={s.emptyNote}>Create a conversation to configure its system prompt and inspect context.</p>}
           </div>
         </aside>}
       </div>

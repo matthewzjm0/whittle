@@ -9,7 +9,4 @@
 .panel caption { text-align: left; padding: 6px 0; font-weight: 600; }
 .panel th, .panel td { padding: 6px 10px; border-bottom: 1px solid var(--line, #29292e); text-align: left; }
 .panel tbody th { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
-.goals { display: grid; gap: 7px; margin: 0; padding: 12px; border: 0; border-bottom: 1px solid var(--line, #29292e); color: #b9b9c0; font-size: 11px; }
-.goals label { display: grid; gap: 4px; }
-.goals small { color: #8b8b91; font-size: 10px; }
 @media (max-width: 600px) { .panel { padding: 8px 12px; max-height: 180px; } }

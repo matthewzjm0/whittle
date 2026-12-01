@@ -51,21 +51,24 @@ test("attached text is sent through a saved pipeline", async ({ page }) => {
 });
 
 test("edits survive switching, save and reload", async ({ page }) => {
+  // Autosave off: this checks that an unsaved draft stays unsaved across switching and reload.
+  await page.goto("/builder?tab=settings");
+  await page.getByRole("checkbox", { name: "Autosave pipelines" }).uncheck();
   await page.goto("/builder?tab=pipeline");
   const name = page.getByRole("textbox", { name: "Pipeline name" });
   await name.fill("First workflow");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "+ New pipeline" }).click();
   await name.fill("Second draft");
-  await page.getByRole("button", { name: /First workflow/ }).click();
+  await page.getByRole("button", { name: /^First workflow/ }).click();
   await expect(name).toHaveValue("First workflow");
-  await page.getByRole("button", { name: /Second draft/ }).click();
+  await page.getByRole("button", { name: /^Second draft/ }).click();
   await expect(name).toHaveValue("Second draft");
   await expect.poll(() => page.evaluate((storageKey) => JSON.parse(localStorage.getItem(storageKey) ?? '{"pipelines":[]}').pipelines.length, key)).toBe(2);
   await page.reload();
   await expect(name).toHaveValue("Second draft");
   await expect(page.getByText(/UNSAVED WORKFLOW/)).toBeVisible();
-  await page.getByRole("button", { name: /First workflow/ }).click();
+  await page.getByRole("button", { name: /^First workflow/ }).click();
   await expect(page.getByText(/SAVED WORKFLOW/)).toBeVisible();
 });
 
@@ -78,20 +81,23 @@ test("malformed browser storage is not overwritten", async ({ page }) => {
   await expect.poll(() => page.evaluate((storageKey) => localStorage.getItem(storageKey), key)).toBe(broken);
 });
 
-test("challenge goals are in settings, without workspace import or export buttons", async ({ page }) => {
+test("run limits live in settings and persist across tabs and reloads", async ({ page }) => {
   await page.goto("/builder?tab=chat");
-  await expect(page.getByLabel("Max cost (USD)")).toHaveCount(0);
+  await expect(page.getByLabel("Run cost limit (USD)")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Export", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-  await page.getByLabel("Max cost (USD)").fill("5");
-  await page.getByLabel("Max model calls").fill("3");
+  await expect(page.getByText("Challenges (optional)")).toHaveCount(0);
+  await page.getByLabel("Run cost limit (USD)").fill("5");
+  await page.getByLabel("Run model-call limit").fill("3");
   await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await expect(page.getByLabel("Max model calls")).toHaveCount(0);
+  await expect(page.getByLabel("Run model-call limit")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-  await expect(page.getByLabel("Max cost (USD)")).toHaveValue("5");
-  await expect(page.getByLabel("Max model calls")).toHaveValue("3");
-  await expect(page.getByText(/do not stop execution or cap billing/)).toBeVisible();
+  await expect(page.getByLabel("Run cost limit (USD)")).toHaveValue("5");
+  await expect(page.getByLabel("Run model-call limit")).toHaveValue("3");
+  await page.goto("/builder?tab=settings");
+  await expect(page.getByLabel("Run cost limit (USD)")).toHaveValue("5");
+  await expect(page.getByText(/the server enforces|Stops a run once its cost reaches this/).first()).toBeVisible();
 });
 
 test("model and custom block dialogs open and close", async ({ page }) => {
@@ -150,7 +156,10 @@ test("chat composer shows a rough run estimate for the selected pipeline", async
 });
 
 test("chat refuses to send through an unsaved pipeline", async ({ page }) => {
-  await page.goto("/builder?tab=pipeline");
+  // With autosave off, edits stay unsaved until Save is clicked.
+  await page.goto("/builder?tab=settings");
+  await page.getByRole("checkbox", { name: "Autosave pipelines" }).uncheck();
+  await page.getByRole("button", { name: "Pipelines", exact: true }).click();
   await page.getByRole("textbox", { name: "Pipeline name" }).fill("Pass through");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -177,4 +186,15 @@ test("undo restores added and deleted blocks", async ({ page }) => {
   await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  // Redo brings the deletion back (button, then keyboard after another undo); a new edit clears the redo history.
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(canvas.getByText("1 block", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(canvas.getByText("2 blocks", { exact: true })).toBeVisible();
+  await library.getByRole("button", { name: /Condition/ }).click();
+  await expect(page.getByRole("button", { name: "Redo", exact: true })).toBeDisabled();
 });

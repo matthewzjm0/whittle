@@ -232,7 +232,8 @@ export function registerAgentLoopTests(test: (name: string, run: () => void | Pr
       assert.ok(validateGraphIssues(agentGraph({ maxSteps: bad }), [model]).some((issue) => issue.code === "node-fields"), String(bad));
     }
     const modelWithSteps = chain(node("s", "start"), node("m", "model", { modelId: model.id, maxSteps: 4 }), node("o", "output"));
-    assert.ok(validateGraphIssues(modelWithSteps, [model]).some((issue) => issue.code === "node-fields"));
+    // Model blocks now accept maxSteps (their tool-loop budget, like Agent blocks).
+    assert.deepEqual(validateGraphIssues(modelWithSteps, [model]), []);
     const delegatedWithSteps = chain(node("s", "start"), node("d", "delegated", { modelId: model.id, workerModelIds: [model.id], maxSteps: 4 }), node("o", "output"));
     assert.ok(validateGraphIssues(delegatedWithSteps, [model]).some((issue) => issue.code === "node-fields"));
     assert.deepEqual(validateGraphIssues(agentGraph({ maxSteps: 1 }), [model]), []);

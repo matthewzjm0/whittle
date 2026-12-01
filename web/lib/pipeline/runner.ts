@@ -7,6 +7,10 @@ import { resolveDelegatedModels } from "./delegation";
 import { backEdges, reachableNodes } from "./reach";
 import { runAgentLoop } from "./agent";
 import { evaluateCheck } from "./check";
+import { CHECKPOINT_MAX_CHARS, decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
+import type { Branch, JoinArrival, RunCheckpoint } from "./checkpoint";
+import { executeWebTool, nodeTools, normalizeGraph, WEB_TOOL_NAMES, WEB_TOOL_SPECS } from "./research";
+import type { WebResearchConfig } from "./research";
 
 export function defaultGraph(): PipelineGraph {
   return {
@@ -18,7 +22,8 @@ export function defaultGraph(): PipelineGraph {
   };
 }
 
-export function renderTemplate(template: string, input: string, value: string, variables: ReadonlyMap<string, string>): string {
+/** Fills {{input}}, {{value}} and {{variable}} placeholders. `escape` is applied to each inserted value (JSON bodies). */
+export function renderTemplate(template: string, input: string, value: string, variables: ReadonlyMap<string, string>, escape?: (text: string) => string): string {
   if (template.includes("{{{") || template.includes("}}}")) throw new PipelineError("template");
   const pattern = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
   const chunks: string[] = [];
@@ -28,8 +33,9 @@ export function renderTemplate(template: string, input: string, value: string, v
     const literal = template.slice(end, match.index);
     if (literal.includes("{{") || literal.includes("}}")) throw new PipelineError("template");
     const name = match[1];
-    const replacement = name === "input" ? input : name === "value" ? value : variables.get(name);
-    if (replacement === undefined) throw new PipelineError("template");
+    const raw = name === "input" ? input : name === "value" ? value : variables.get(name);
+    if (raw === undefined) throw new PipelineError("template");
+    const replacement = escape ? escape(raw) : raw;
     size += literal.length + replacement.length;
     if (size > LIMITS.textChars) throw new PipelineError("state");
     chunks.push(literal, replacement);
@@ -194,24 +200,6 @@ async function runDelegatedBlock(options: {
   return { output, completions: [...plannerResults, ...workerResults, synthesis, validation] };
 }
 
-type Branch = {
-  nodeId: string;
-  branchId: string;
-  value: string;
-  variables: Map<string, string>;
-  /** Label of the block whose output this branch carries; names the sections of joined inputs. */
-  fromLabel: string;
-  fromNodeId?: string;
-  precomputed?: CompletionResult;
-  started?: boolean;
-  /** Arriving over a cycle edge: execute immediately instead of waiting at the fan-in join. */
-  viaBackEdge?: boolean;
-  /** Drained terminal arrival: skip join buffering so late Output merges still run. */
-  forceJoin?: boolean;
-};
-
-type JoinArrival = { branchId: string; source?: string; label: string; value: string; variables: Map<string, string> };
-
 function parseWorkerPlan(text: string, workers: PipelineNode[]): Map<string, string> {
   const source = text.trim();
   const fenced = source.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -254,18 +242,32 @@ export async function* runPipeline(options: {
   complete: Complete;
   customHttp?: CustomHttp;
   agentTools?: AgentTools;
+  /** Search provider for the built-in web tools; web is off for every block when absent. */
+  webResearch?: WebResearchConfig;
   signal?: AbortSignal;
+  /**
+   * Called after each completed block with a JSON-serializable snapshot of the scheduler state
+   * (no models or keys). Pass the latest one back as `resumeFrom` to continue the run there.
+   * The event stream is unchanged. Work in flight at checkpoint time is not in the snapshot: a
+   * block that was mid-call when the process died runs again on resume (and may be billed twice).
+   */
+  onCheckpoint?: (checkpoint: RunCheckpoint) => void;
+  /** Continue from a checkpoint of this same graph and input; validated strictly. */
+  resumeFrom?: unknown;
 }): AsyncGenerator<PipelineEvent> {
-  const { graph, models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools } = options;
+  const { models, customBlocks = [], input, maxOutputTokens, complete, customHttp, agentTools, webResearch } = options;
   const checkRetries = Math.min(LIMITS.checkRetries, Math.max(1, Math.floor(options.maxCheckRetries ?? DEFAULT_CHECK_RETRIES)));
   const signal = options.signal ?? new AbortController().signal;
   let nodeId: string | undefined;
   try {
     checkAbort(signal);
     validateRequest({
-      mode: "pipeline", graph, models, customBlocks, input, maxOutputTokens,
+      mode: "pipeline", graph: options.graph, models, customBlocks, input, maxOutputTokens,
       ...(options.maxCheckRetries === undefined ? {} : { maxCheckRetries: options.maxCheckRetries }),
+      ...(webResearch === undefined ? {} : { webResearch }),
     });
+    // Agent blocks run as Model blocks with file tools: one execution path for both.
+    const graph = normalizeGraph(options.graph);
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
     const configured = new Map(models.map((model) => [model.id, model]));
     const configuredBlocks = new Map(customBlocks.map((block) => [block.id, block]));
@@ -287,21 +289,40 @@ export async function* runPipeline(options: {
       sources.add(edge.from);
       joinSources.set(edge.to, sources);
     }
-    let totalUsage: TokenUsage | undefined;
-    let usageKnown = true;
-    let modelCalls = 0;
-    let totalCost = 0;
-    let costKnown = true;
     const startId = graph.nodes.find((node) => node.type === "start")!.id;
-    const branches: Branch[] = [{
+    const restored = options.resumeFrom === undefined ? undefined : decodeCheckpoint(options.resumeFrom, new Set(nodes.keys()));
+    let totalUsage: TokenUsage | undefined = restored?.totals.usage;
+    let usageKnown = restored?.totals.usageKnown ?? true;
+    let modelCalls = restored?.totals.modelCalls ?? 0;
+    let totalCost = restored?.totals.cost ?? 0;
+    let costKnown = restored?.totals.costKnown ?? true;
+    const branches: Branch[] = restored?.branches ?? [{
       nodeId: startId, branchId: "1", value: input, variables: new Map<string, string>(), fromLabel: "Start",
     }];
-    const joins = new Map<string, JoinArrival[]>();
-    const checkFailures = new Map<string, number>();
-    const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = [];
-    let terminalOutputChars = 0;
-    let executions = 0;
+    const joins = restored?.joins ?? new Map<string, JoinArrival[]>();
+    // What each join last ran with, so a retry loop that re-runs only some of its branches can reuse the rest.
+    const joined = restored?.joined ?? new Map<string, JoinArrival[]>();
+    const checkFailures = restored?.checkFailures ?? new Map<string, number>();
+    const terminalOutputs: Array<{ branchId: string; label: string; output: string }> = restored?.terminalOutputs ?? [];
+    let terminalOutputChars = restored?.terminalOutputChars ?? 0;
+    let executions = restored?.executions ?? 0;
+    // Checkpoints are taken between blocks, where the queue is consistent. A block that was
+    // mid-call when the process died is not in any checkpoint and runs again on resume.
+    let completedSinceCheckpoint = false;
+    const checkpoint = () => {
+      if (!options.onCheckpoint || !completedSinceCheckpoint) return;
+      completedSinceCheckpoint = false;
+      const encoded = encodeCheckpoint({
+        executions, branches, joins, joined, checkFailures, terminalOutputs, terminalOutputChars,
+        totals: { modelCalls, usageKnown, cost: totalCost, costKnown, ...(totalUsage ? { usage: totalUsage } : {}) },
+      });
+      // A checkpoint larger than a resume accepts would only fail later: keep the previous one instead, so a resume
+      // starts from an earlier block rather than not at all.
+      if (JSON.stringify(encoded).length > CHECKPOINT_MAX_CHARS) return;
+      options.onCheckpoint(encoded);
+    };
     while (branches.length || joins.size) {
+      checkpoint();
       checkAbort(signal);
       if (!branches.length) {
         // Drain pass for joins still waiting when every branch has finished. A non-Output join
@@ -310,6 +331,20 @@ export async function* runPipeline(options: {
         // lenient terminal aggregation for condition-split runs.
         for (const [joinNodeId, arrivals] of joins) {
           const joinNode = nodes.get(joinNodeId)!;
+          const previous = joined.get(joinNodeId);
+          if (joinNode.type !== "output" && previous) {
+            // A retry loop re-entered this join through only some of its branches (a loop that can be entered at more
+            // than one block). The branches that did not run again keep the output the join used last time.
+            const merged = previous.map((item) => arrivals.find((arrival) => arrival.source === item.source) ?? item);
+            for (const arrival of arrivals) if (!merged.includes(arrival)) merged.push(arrival);
+            joins.delete(joinNodeId);
+            joined.set(joinNodeId, merged);
+            branches.push({
+              nodeId: joinNodeId, branchId: arrivals.at(-1)!.branchId, value: joinedSections(merged),
+              variables: mergedVariablesOf(merged), fromLabel: arrivals.at(-1)!.label, forceJoin: true,
+            });
+            continue;
+          }
           if (joinNode.type !== "output") {
             nodeId = joinNodeId;
             throw new PipelineError("join");
@@ -334,17 +369,19 @@ export async function* runPipeline(options: {
       const joinCount = joinSources.get(nodeId)?.size ?? 0;
       if (joinCount > 1 && !branch.forceJoin && !branch.viaBackEdge) {
         const buffer = joins.get(nodeId) ?? [];
-        buffer.push({
-          branchId: branch.branchId, source: branch.fromNodeId,
-          label: branch.fromLabel, value, variables,
-        });
+        const arrival = { branchId: branch.branchId, source: branch.fromNodeId, label: branch.fromLabel, value, variables };
+        // One entry per source: when a retry loop re-runs a source before the join fires, its newer output replaces
+        // the rejected attempt instead of being merged beside it.
+        const previous = buffer.findIndex((item) => item.source === arrival.source);
+        if (previous >= 0) buffer[previous] = arrival; else buffer.push(arrival);
         joins.set(nodeId, buffer);
         // Never emit a partial result just because nested branches have different parents.
-        const ready = new Set(buffer.map((item) => item.source)).size >= joinCount;
+        const ready = buffer.length >= joinCount;
         if (!ready) continue;
         value = joinedSections(buffer);
         variables = mergedVariablesOf(buffer);
         joins.delete(nodeId);
+        joined.set(nodeId, buffer);
       }
       if (!branch.started) yield { type: "node-start", nodeId };
       checkAbort(signal);
@@ -382,21 +419,31 @@ export async function* runPipeline(options: {
       const definition = node.type === "custom" ? configuredBlocks.get(node.customBlockId!) : undefined;
       const action: CustomAction | undefined = definition?.action;
       const selectedModelId = node.type === "model" ? node.modelId : action?.kind === "model" ? action.modelId : undefined;
-      if (node.type === "agent") {
+      const tools = nodeTools(node, webResearch !== undefined);
+      if (tools.web || tools.files) {
         if (modelCalls >= LIMITS.pipelineModelCalls) throw new PipelineError("fanout");
-        if (!agentTools) throw new PipelineError("agentProvider");
-        const agentModel = configured.get(node.modelId!)!;
+        if (tools.files && !agentTools) throw new PipelineError("agentProvider");
+        if (tools.web && !customHttp) throw new PipelineError("customProvider");
+        if (tools.web && webResearch!.provider === "brave" && !webResearch!.apiKey) throw new PipelineError("webResearchKey");
+        const toolModel = configured.get(node.modelId!)!;
         const maxSteps = Math.min(node.maxSteps ?? DEFAULT_AGENT_STEPS, LIMITS.pipelineModelCalls - modelCalls);
         if (maxSteps < 1) throw new PipelineError("fanout");
+        const fileSpecs = tools.files ? agentTools!.specs.filter((spec) => !WEB_TOOL_NAMES.has(spec.name)) : [];
+        const specs = [...fileSpecs, ...(tools.web ? WEB_TOOL_SPECS : [])];
+        const fileNames = new Set(fileSpecs.map((spec) => spec.name));
+        const execute: AgentTools["execute"] = (call, callSignal) => tools.web && WEB_TOOL_NAMES.has(call.name)
+          ? executeWebTool(call, webResearch!, customHttp!, callSignal)
+          : fileNames.has(call.name) ? agentTools!.execute(call, callSignal)
+            : Promise.resolve(`Error: unknown tool "${call.name.slice(0, 64)}".`);
         const systemPrompt = renderTemplate(node.prompt ?? "", input, value, variables);
-        const agent = yield* runAgentLoop({
-          nodeId: node.id, branchId: branch.branchId, model: agentModel, systemPrompt, input: value,
-          specs: agentTools.specs, execute: agentTools.execute, maxSteps, maxOutputTokens,
+        const loop = yield* runAgentLoop({
+          nodeId: node.id, branchId: branch.branchId, model: toolModel, systemPrompt, input: value,
+          specs, execute, maxSteps, maxOutputTokens,
           ...(node.effort === undefined ? {} : { effort: node.effort }),
           complete, signal,
         });
-        value = agent.output;
-        for (const completion of agent.completions) accountUsage(completion.usage);
+        value = loop.output;
+        for (const completion of loop.completions) accountUsage(completion.usage);
       } else if (node.type === "delegated") {
         const { leader, workers, validator } = resolveDelegatedModels(node, models);
         const coordinator = leader!;
@@ -447,7 +494,7 @@ export async function* runPipeline(options: {
             : action.operation === "multiply" ? current * action.operand : current / action.operand;
         if (!Number.isFinite(result)) throw new PipelineError("math");
         value = String(result);
-      } else if (action?.kind === "http") {
+      } else if (action?.kind === "http" || action?.kind === "fetch" || action?.kind === "search") {
         if (!customHttp || !definition) throw new PipelineError("customProvider");
         value = await customHttp({ definition, input, value, variables, signal });
         checkAbort(signal);
@@ -489,6 +536,7 @@ export async function* runPipeline(options: {
         ...(branch.branchId === "1" ? {} : { branchId: branch.branchId }),
         ...(nodeUsageKnown && nodeUsage ? { usage: nodeUsage } : {}),
       };
+      completedSinceCheckpoint = true;
       checkAbort(signal);
       if (node.type === "output") {
         const terminal = { branchId: branch.branchId, label: node.label || "Output", output: value };
@@ -553,6 +601,7 @@ export async function* runPipeline(options: {
         });
       }
     }
+    checkpoint();
     if (!terminalOutputs.length) throw new PipelineError("graph");
     const output = terminalOutputs.length === 1 ? terminalOutputs[0].output
       : terminalOutputs.map(({ branchId, label, output: branchOutput }) => `Branch ${branchId} (${label}):\n${branchOutput}`).join("\n\n");

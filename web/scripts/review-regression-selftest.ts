@@ -7,9 +7,10 @@ import { backEdges } from "../lib/pipeline/reach";
 import { validateCompletion } from "../lib/pipeline/validation";
 import { checkInputProblems } from "../lib/pipeline/check";
 import type { PipelineGraph, PipelineNode } from "../lib/pipeline/types";
-import { initialState, serializeState } from "../components/pipeline/studio-state";
+import { initialState, restoreRunSettings, restoreState, serializeState } from "../components/pipeline/studio-state";
 import { saveArtifact } from "../components/pipeline/artifact-state";
 import { extractHtmlDocument, hasLocalAssetReferences, splitHtmlResponse } from "../components/pipeline/html-preview";
+import { splitMathText } from "../components/pipeline/math-split";
 
 const node = (id: string, type: PipelineNode["type"]): PipelineNode => ({ id, type, x: 0, y: 0, label: id, ...(type === "variable" ? { variable: id } : {}) });
 const graph = (nodes: PipelineNode[], pairs: Array<[string, string, "out" | "pass" | "fail"]>): PipelineGraph => ({ nodes, edges: pairs.map(([from, to, port], i) => ({ id: String(i), from, to, port })) });
@@ -25,6 +26,37 @@ export function registerReviewRegressionTests(test: (name: string, run: () => vo
     assert.equal(hasLocalAssetReferences('<link href="/style.css" rel="stylesheet">'), true);
     assert.equal(hasLocalAssetReferences('<script src="https://example.com/game.js"></script><style>body{color:red}</style><script>start()</script>'), false);
     assert.equal(hasLocalAssetReferences('<!-- <script src="game.js"></script> -->'), false);
+  });
+  test("an unmatched backtick does not stop later math from rendering", () => {
+    const formulas = (text: string) => splitMathText(text).filter((piece) => piece.formula !== undefined).map((piece) => piece.formula);
+    assert.deepEqual(formulas("it's a ` typo, then $x^2$ and \\(y\\)"), ["x^2", "y"]);
+    assert.deepEqual(formulas("``` unclosed fence $a$"), ["a"]);
+    assert.deepEqual(formulas("`$x$` stays code, $y$ renders"), ["y"]);
+    assert.equal(splitMathText("a ` b $c$ d").map((piece) => piece.raw).join(""), "a ` b $c$ d");
+  });
+  test("HTML fences labelled htm, xhtml or html5 are detected; other languages are not", () => {
+    for (const label of ["htm", "xhtml", "html5", "HTML", ""]) {
+      assert.ok(splitHtmlResponse(`Here:\n\`\`\`${label}\n<canvas id="c"></canvas>\n\`\`\`\nDone`)?.html.includes("<canvas"), label);
+    }
+    assert.equal(extractHtmlDocument("```js\nel.innerHTML = '<script>x()</script>';\n```"), null);
+  });
+  test("run settings restore with safe defaults and drop invalid limits", () => {
+    assert.deepEqual(restoreRunSettings(undefined), { background: true, notifyBrowser: false });
+    assert.deepEqual(restoreRunSettings({ background: false, notifyBrowser: true, maxCostUsd: 2.5, maxModelCalls: 40, maxDurationMinutes: 90, webhookUrl: "https://hooks.example.com/x" }),
+      { background: false, notifyBrowser: true, maxCostUsd: 2.5, maxModelCalls: 40, maxDurationMinutes: 90, webhookUrl: "https://hooks.example.com/x" });
+    assert.deepEqual(restoreRunSettings({ maxCostUsd: -1, maxModelCalls: 1.5, maxDurationMinutes: 99_999_999, webhookUrl: "http://insecure.example.com", background: "yes" }),
+      { background: true, notifyBrowser: false });
+  });
+  test("pending background runs survive a reload only when well formed", () => {
+    const state = initialState();
+    state.conversations = [
+      { id: "a", title: "A", modelId: "", pipelineId: null, system: "", historyLimit: 40, messages: [], pendingRun: { runId: "11111111-2222-4333-8444-555555555555", startedAt: 5, pipelineName: "P" } },
+      { id: "b", title: "B", modelId: "", pipelineId: null, system: "", historyLimit: 40, messages: [], pendingRun: { runId: "../bad", startedAt: 5, pipelineName: "P" } },
+    ];
+    const restored = restoreState(serializeState(state));
+    assert.deepEqual(restored.conversations[0].pendingRun, { runId: "11111111-2222-4333-8444-555555555555", startedAt: 5, pipelineName: "P" });
+    assert.equal("pendingRun" in restored.conversations[1], false);
+    assert.equal(restored.runSettings.background, true);
   });
   test("workspace exports omit model keys without changing local persistence", () => {
     const state = initialState();

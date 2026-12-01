@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { blockTimings, createRunStats, finishRunStats, formatCost, recordRunEvent, slowestBlockId, summarizeRun } from "../components/pipeline/run-stats";
 import type { CustomBlockDefinition, PipelineNode } from "../lib/pipeline/types";
 import { runStatsCsv } from "../components/pipeline/run-stats-csv";
-import { assessRunGoals } from "../components/pipeline/run-goals";
 
 export function registerRunStatsTests(test: (name: string, run: () => void) => void) {
   test("block timings accumulate repeated executions and highlight only a finished run", () => {
@@ -139,40 +138,5 @@ export function registerRunStatsTests(test: (name: string, run: () => void) => v
     assert.equal(blockTimings(active).get(node.id), 30);
     assert.equal(active.executions[0].status, "failed");
     assert.strictEqual(finishRunStats(active, "failed", 90), active);
-  });
-
-  test("challenge scores count satisfied budget goals without changing run measurements", () => {
-    let run = createRunStats("pipeline", "Test", [node], 0);
-    run = recordRunEvent(run, { type: "node-start", nodeId: node.id }, 0);
-    run = recordRunEvent(run, { type: "node-complete", nodeId: node.id, usage: { input: 1, output: 1, cost: 0.03 } }, 1);
-    run = recordRunEvent(run, { type: "complete", usage: { input: 1, output: 1, cost: 0.03 } }, 2);
-    assert.equal(assessRunGoals(run), undefined);
-    const passed = assessRunGoals({ ...run, goals: { maxCost: "0.05", maxModelCalls: "1" } });
-    assert.equal(passed?.status, "Pass");
-    assert.equal(passed?.score, 100);
-    const failed = assessRunGoals({ ...run, goals: { maxCost: "0.01", maxModelCalls: "1" } });
-    assert.equal(failed?.status, "Fail");
-    assert.equal(failed?.score, 50);
-    assert.equal(run.usage?.cost, 0.03);
-  });
-
-  test("unknown costs or delegated call counts cannot pass a challenge", () => {
-    const run = recordRunEvent(createRunStats("pipeline", "Test", [], 0), { type: "complete" }, 1);
-    const result = assessRunGoals({ ...run, goals: { maxCost: "10", maxModelCalls: "" } });
-    assert.equal(result?.status, "Unknown");
-    assert.equal(result?.score, undefined);
-    let delegated = createRunStats("pipeline", "Test", [{ ...node, type: "delegated" }], 0);
-    delegated = recordRunEvent(delegated, { type: "node-start", nodeId: node.id }, 0);
-    delegated = recordRunEvent(delegated, { type: "node-complete", nodeId: node.id }, 1);
-    delegated = recordRunEvent(delegated, { type: "complete" }, 2);
-    assert.equal(assessRunGoals({ ...delegated, goals: { maxCost: "", maxModelCalls: "10" } })?.status, "Unknown");
-  });
-
-  test("partial or invalid challenges are not awarded a passing score", () => {
-    const run = finishRunStats(createRunStats("pipeline", "Test", [], 0), "stopped", 1);
-    assert.equal(assessRunGoals({ ...run, goals: { maxCost: "", maxModelCalls: "5" } })?.status, "Not evaluated");
-    const completed = recordRunEvent(createRunStats("pipeline", "Test", [], 0), { type: "complete" }, 1);
-    assert.equal(assessRunGoals({ ...completed, goals: { maxCost: "", maxModelCalls: "1.5" } })?.score, undefined);
-    assert.equal(assessRunGoals({ ...completed, goals: { maxCost: "", maxModelCalls: "0" } })?.score, 100);
   });
 }

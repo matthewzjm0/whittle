@@ -27,6 +27,15 @@ import { registerLooseBlockTests } from "./loose-blocks-selftest";
 import { registerResponseSettingsTests } from "./response-settings-selftest";
 import { registerPipelineGeneratorTests } from "./pipeline-generator-selftest";
 import { registerEstimateTests } from "./estimate-selftest";
+import { registerPipelineFileTests } from "./pipeline-file-selftest";
+import { registerPipelinePackTests } from "./pipeline-pack-selftest";
+import { registerWorkspaceBackupTests } from "./workspace-backup-selftest";
+import { registerBudgetTests } from "./budget-selftest";
+import { registerAuthTests } from "./auth-selftest";
+import { registerCliTests } from "./cli-selftest";
+import { registerMcpTests } from "./mcp-selftest";
+import { registerJobsTests } from "./jobs-selftest";
+import { registerResumeTests } from "./resume-selftest";
 import { registerToolCallingTests } from "./tool-calling-selftest";
 import { registerToolsTests } from "./tools-selftest";
 import { registerAgentLoopTests } from "./agent-loop-selftest";
@@ -34,6 +43,11 @@ import { registerCheckBlockTests } from "./check-block-selftest";
 import { registerArtifactTests } from "./artifact-selftest";
 import { registerReviewRegressionTests } from "./review-regression-selftest";
 import { registerConnectedWorkerTests } from "./connected-workers-selftest";
+import { registerNativeProviderTests } from "./native-providers-selftest";
+import { registerWebBlockTests } from "./web-blocks-selftest";
+import { registerModelToolsTests } from "./model-tools-selftest";
+import { registerScheduleTests } from "./schedules-selftest";
+import { registerReviewTwoTests } from "./review-two-selftest";
 import { createDocxBlob, createPdfBlob, pdfReplacesCharacters } from "../components/pipeline/export-document";
 import { fitChatContext } from "../components/pipeline/fit-chat-context";
 
@@ -49,6 +63,15 @@ registerLooseBlockTests(test);
 registerResponseSettingsTests(test);
 registerPipelineGeneratorTests(test);
 registerEstimateTests(test);
+registerPipelineFileTests(test);
+registerPipelinePackTests(test);
+registerWorkspaceBackupTests(test);
+registerBudgetTests(test);
+registerAuthTests(test);
+registerCliTests(test);
+registerMcpTests(test);
+registerJobsTests(test);
+registerResumeTests(test);
 registerToolCallingTests(test);
 registerToolsTests(test);
 registerAgentLoopTests(test);
@@ -56,6 +79,11 @@ registerCheckBlockTests(test);
 registerArtifactTests(test);
 registerReviewRegressionTests(test);
 registerConnectedWorkerTests(test);
+registerNativeProviderTests(test);
+registerWebBlockTests(test);
+registerModelToolsTests(test);
+registerScheduleTests(test);
+registerReviewTwoTests(test);
 
 type TestChatMessage = Message & { id: string; createdAt: number; modelName?: string; usage?: import("../lib/pipeline").TokenUsage };
 type TestConversation = {
@@ -193,6 +221,23 @@ function request(body: unknown, headers: Record<string, string> = {}, signal?: A
 }
 const chatBody = () => ({ mode: "chat", model, messages, maxOutputTokens: 64 });
 const pipelineBody = (graph = modelGraph()) => ({ mode: "pipeline", graph, models: [model], input: "seed", maxOutputTokens: 64 });
+
+test("streamed pipeline runs enforce a request budget and report the cap", async () => {
+  let calls = 0;
+  const counting: Complete = async () => { calls++; return { text: "ok", usage: { input: 1, output: 1, cost: 0.5 } }; };
+  const response = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxCostUsd: 0.4 } }), counting);
+  const events: PipelineEvent[] = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  const final = last(events);
+  // A single-model graph makes one call; the cap is hit after it, so the run completes.
+  assert.equal(final.type, "complete");
+  assert.equal(calls, 1);
+  const rejected = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxModelCalls: 0 } }), counting);
+  assert.equal(rejected.status, 400);
+  const unknown = await handlePipelineRequest(request({ ...pipelineBody(), budget: { maxCostUsd: 1 } }), async () => ({ text: "ok", usage: { input: 1, output: 1 } }));
+  const unknownEvents: PipelineEvent[] = (await unknown.text()).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(last(unknownEvents).type, "error");
+  assert.match(last(unknownEvents).error ?? "", /reports no cost/);
+});
 
 test("default graph has no model defaults and passes input through", async () => {
   assert.deepEqual(validateGraph(defaultGraph(), []), []);
@@ -1810,6 +1855,13 @@ async function customHttpTests(): Promise<void> {
       assert.equal(record.authorization, undefined);
       assert.deepEqual(record.body, { title: "current", source: "seed", saved: "remembered" });
       assert.equal(result.includes(secret), false);
+      // Inserted text is JSON-escaped: quotes and newlines stay inside the string and cannot add fields.
+      await execute({ ...input(definition), value: 'x","role":"admin', input: 'line one\nline "two"' });
+      assert.deepEqual(captured[captured.length - 1].body, { title: 'x","role":"admin', source: 'line one\nline "two"', saved: "remembered" });
+      // A placeholder outside quotes cannot smuggle JSON either; the error says what to fix.
+      const bare: CustomBlockDefinition = { ...definition, action: { ...definition.action, bodyTemplate: '{"count": {{value}} }' } as CustomBlockDefinition["action"] };
+      assert.equal(await execute({ ...input(bare), value: "5" }), "slide-created");
+      await assert.rejects(execute({ ...input(bare), value: '5,"role":"admin"' }), /body template did not produce valid JSON/);
     });
 
     await runTest("custom HTTP defaults to a text field and uses only its configured credential header", async () => {

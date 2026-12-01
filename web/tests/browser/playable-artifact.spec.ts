@@ -15,11 +15,16 @@ async function configure(page: import("@playwright/test").Page, html: string) {
 }
 
 test("self-contained generated HTML keeps styles and interactive controls in the sandbox", async ({ page }) => {
-  await configure(page, '<!doctype html><html><head><style>body { background: rgb(10, 20, 30); }</style></head><body><button id="start">Start</button><p id="score">Ready</p><script>document.getElementById("start").addEventListener("click", () => document.getElementById("score").textContent = "Playing");</script></body></html>');
+  await configure(page, '<!doctype html><html><head><style>body { background: rgb(10, 20, 30); }</style></head><body><button id="start">Start</button><p id="score">Ready</p><script>document.getElementById("start").addEventListener("click", () => document.getElementById("score").textContent = "Playing"); document.body.dataset.ready = "yes";</script></body></html>');
   const frame = page.frameLocator('iframe[title="Artifact preview: Fixture"]');
   await expect(frame.locator("body")).toHaveCSS("background-color", "rgb(10, 20, 30)");
-  await frame.getByRole("button", { name: "Start" }).click();
-  await expect(frame.locator("#score")).toHaveText("Playing");
+  // Wait until the page's own script has run (it marks the body), then click. The panel slides in, so a click in its
+  // first moments can miss; retrying a missed click is what a person would do too.
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
+  await expect(async () => {
+    await frame.getByRole("button", { name: "Start" }).click();
+    await expect(frame.locator("#score")).toHaveText("Playing", { timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
 });
 
 test("artifact warns when generated HTML depends on separate local assets", async ({ page }) => {

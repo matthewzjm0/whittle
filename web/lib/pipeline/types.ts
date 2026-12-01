@@ -1,5 +1,8 @@
 import type { CheckOperator } from "./check";
 
+/** Wire format a model endpoint speaks. Absent means "openai" (OpenAI-compatible chat completions). */
+export type ModelApi = "openai" | "anthropic" | "gemini";
+
 export interface StudioModel {
   id: string;
   name: string;
@@ -7,6 +10,7 @@ export interface StudioModel {
   baseUrl: string;
   contextWindow: number;
   apiKey?: string;
+  api?: ModelApi;
   outputTokenField?: "max_tokens" | "max_completion_tokens";
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
@@ -18,6 +22,7 @@ export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export interface ModelConnection {
   baseUrl: string;
   apiKey?: string;
+  api?: ModelApi;
 }
 
 export interface ModelChoice {
@@ -85,8 +90,13 @@ export interface PipelineNode {
   outputVariables?: string[];
   /** Same block types as outputVariables: reference list of variable names the prompt reads. */
   readVariables?: string[];
-  /** Agent blocks only: maximum number of model calls inside the block's tool loop. */
+  /** Model and Agent blocks: maximum number of model calls inside the block's tool loop. */
   maxSteps?: number;
+  /**
+   * Single Model blocks (and Agent blocks, which always have files): built-in tools. Web is on by
+   * default when the run has a search provider, unless set to false; files are opt-in.
+   */
+  tools?: { web?: boolean; files?: boolean };
 }
 
 export interface PipelineEdge {
@@ -124,7 +134,11 @@ export type CustomAction =
       authPrefix?: string;
       headers?: Record<string, string>;
     }
-  | { kind: "cost" };
+  | { kind: "cost" }
+  /** GET one web page through the guarded transport; urlTemplate defaults to the incoming value. */
+  | { kind: "fetch"; urlTemplate?: string; maxChars?: number }
+  /** Web search; baseUrl is required for SearXNG and absent for Brave (which uses the block's apiKey). */
+  | { kind: "search"; provider: "searxng" | "brave"; queryTemplate?: string; count?: number; baseUrl?: string };
 
 export interface CustomBlockDefinition {
   id: string;
@@ -139,6 +153,8 @@ export interface CustomHttpRequest {
   value: string;
   variables: ReadonlyMap<string, string>;
   signal: AbortSignal;
+  /** The URL was chosen by a model (fetch_page tool): loopback is never allowed, even with PIPELINE_ALLOW_LOOPBACK. */
+  untrustedUrl?: boolean;
 }
 
 export type CustomHttp = (request: CustomHttpRequest) => Promise<string>;
@@ -199,4 +215,8 @@ export type PipelineRequest =
       maxCheckRetries?: number;
       /** Optional per-request provider timeout override, clamped by LIMITS.providerTimeoutMaxMs. */
       timeoutMs?: number;
+      /** Optional per-run caps (see budget.ts), enforced on the server for streamed runs too. */
+      budget?: { maxCostUsd?: number; maxModelCalls?: number; maxDurationMs?: number };
+      /** Search provider for the built-in web tools; the Brave key is memory-only. */
+      webResearch?: { provider: "searxng" | "brave"; baseUrl?: string; apiKey?: string };
     };
