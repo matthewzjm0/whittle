@@ -70,6 +70,7 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] Same from OpenCode with the remote config in `web/docs/mini-pc.md` (the `mcp` → `whittle` shape, no `servers` level).
 - [ ] A long `run_pipeline` with `wait: true` from OpenCode returns a `run_id` within about 45 seconds instead of timing out, and `get_run` then shows the result.
 - [ ] `curl http://<mini-pc>:3000/mcp` without the token returns 401.
+- [ ] `node /opt/whittle/integrations/claude-code/dist/whittle.cjs doctor` (as root) lists the setup with no ✗; break something on purpose (stop searxng, add a comment after a value) and it explains the problem.
 - [ ] `update.sh` updates and restarts; settings and token are kept. After installing with `--branch <name>`, `update.sh` stays on that branch.
 - [ ] Uncomment `PIPELINE_ALLOW_LOOPBACK=true` in `whittle.env` by deleting the leading `# ` only, restart: a local model server works.
 

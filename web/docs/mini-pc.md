@@ -122,6 +122,7 @@ To run a pipeline every morning at 7, open the **Runs** tab → **Schedules** �
 
 | Task | Command (as root in the container) |
 | --- | --- |
+| Check the setup (keys, search, settings mistakes) | `node /opt/whittle/integrations/claude-code/dist/whittle.cjs doctor` |
 | Status / logs | `systemctl status whittle` · `journalctl -u whittle -f` |
 | Restart after editing settings | `systemctl restart whittle` |
 | Update to the latest code | `bash /opt/whittle/deploy/proxmox/update.sh` (stops the service while it builds; if the build fails, it rebuilds and restarts the previous version) |

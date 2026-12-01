@@ -7,6 +7,8 @@ import { PipelineError, safeError } from "../lib/pipeline/limits";
 import type { RunStatus } from "../lib/pipeline/jobs";
 import { handleScheduleRequest, ScheduleError, Scheduler, validateScheduleInput } from "../lib/server/schedules";
 import type { Schedule } from "../lib/server/schedules";
+import { formatChecks, parseEnvFile, runDoctor } from "../cli/doctor";
+import { parseArgs } from "../cli/args";
 import { costLimitSupported, McpToolError } from "../cli/mcp/handlers";
 import type { ParsedPipelineFile } from "../cli/engine";
 import { SetupError } from "../cli/engine";
@@ -370,5 +372,33 @@ export function registerReviewTwoTests(test: Test) {
     assert.deepEqual(withDefaultDuration({ budget: { maxModelCalls: 5 } }, {}).budget, { maxModelCalls: 5, maxDurationMs: DEFAULT_RUN_MAX_DURATION_MS });
     assert.deepEqual(withDefaultDuration({ budget: { maxDurationMs: 60_000 } }, {}).budget, { maxDurationMs: 60_000 }, "a chosen limit wins");
     assert.equal(withDefaultDuration({} as { budget?: { maxDurationMs?: number } }, { WHITTLE_RUN_MAX_TIME: "off" }).budget, undefined);
+  });
+
+  test("follow-up: whittle doctor explains setup problems without printing key values", async () => {
+    assert.deepEqual(parseArgs(["doctor", "--offline"]), { command: "doctor", offline: true, json: false });
+    assert.deepEqual(parseEnvFile("# comment\nPORT=3000\n  # X=1\nA=\"quoted\"\nB=true   # inline\nnot a line"), { PORT: "3000", A: "quoted", B: "true   # inline" });
+    const dir = mkdtempSync(path.join(tmpdir(), "whittle-doctor-"));
+    writeFileSync(path.join(dir, "broken.whittle.json"), "{ not json");
+    const probed: string[] = [];
+    const checks = await runDoctor({
+      env: { OPENROUTER_API_KEY: "sk-or-secret-value-123" },
+      envFile: { path: "/etc/whittle/whittle.env", text: `WHITTLE_ACCESS_TOKEN=a-long-enough-token-123456\nPORT=3100\nWHITTLE_PIPELINES_DIR=${dir}\nPIPELINE_ALLOW_LOOPBACK=true # local\nWHITTLE_SEARCH_PROVIDER=searxng\nWHITTLE_SEARXNG_URL=http://127.0.0.1:8888\n` },
+      nodeVersion: "v22.1.0", offline: false,
+      probe: async (url) => { probed.push(url); if (url.includes("8888")) return 403; throw new Error("refused"); },
+    });
+    const text = formatChecks(checks);
+    assert.match(text, /PIPELINE_ALLOW_LOOPBACK has a comment after its value/);
+    assert.match(text, /PIPELINE_ALLOW_LOOPBACK is not true/, "the inline comment really keeps it off");
+    assert.match(text, /Nothing is answering on port 3100/);
+    assert.match(text, /refused JSON \(HTTP 403\)/);
+    assert.match(text, /broken\.whittle\.json: cannot be read/);
+    assert.match(text, /Model keys found: OPENROUTER_API_KEY/);
+    assert.equal(text.includes("sk-or-secret-value-123"), false, "key values are never printed");
+    assert.deepEqual(probed, ["http://127.0.0.1:3100/login", "http://127.0.0.1:8888/search?q=whittle&format=json"]);
+    // Offline: no network requests at all.
+    const quiet: string[] = [];
+    const offline = await runDoctor({ env: { WHITTLE_ACCESS_TOKEN: "a-long-enough-token-123456" }, nodeVersion: "v18.0.0", offline: true, home: dir, probe: async (url) => { quiet.push(url); return 200; } });
+    assert.deepEqual(quiet, []);
+    assert.ok(offline.some((check) => check.status === "fail" && /too old/.test(check.title)));
   });
 }

@@ -66,6 +66,22 @@ whittle validate <file.whittle.json> [--json]
 
 This checks the file and applies the graph rules a run applies. It also reports which models have a key available. It makes no model calls and no network requests. Exit code 0 means the pipeline can run. Missing keys are listed as warnings and do not change the exit code. Exit code 1 means the file or graph is invalid. `--json` prints a machine-readable report that names environment variables but never shows their values.
 
+## `whittle doctor`
+
+Checks this machine's setup and explains anything wrong in plain words: Node.js version, local or server mode and the access token, whether the Whittle service answers (server mode), which model keys are set (names only, never values), the pipelines folder and every pipeline in it (invalid files, missing keys), the search service (including whether SearXNG answers with JSON), the opt-in switches, and the agent and run limits. It also warns when a settings line has a comment after its value, which silently keeps that setting off.
+
+```bash
+whittle doctor
+```
+
+On a mini PC it reads `/etc/whittle/whittle.env` automatically, so run it as root there:
+
+```bash
+node /opt/whittle/integrations/claude-code/dist/whittle.cjs doctor
+```
+
+`--env-file PATH` reads another settings file, `--offline` skips the network checks, and `--json` prints the checks as JSON. It exits with 1 when something must be fixed.
+
 ## API keys
 
 Keys are read from the environment at run time. They are never read from the file or from command-line arguments, and they are never printed. For each model the first variable that is set wins:

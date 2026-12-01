@@ -20,14 +20,16 @@ export type RunArgs = {
 
 export type ValidateArgs = { command: "validate"; file: string; json: boolean };
 export type McpArgs = { command: "mcp"; dir?: string };
+export type DoctorArgs = { command: "doctor"; envFile?: string; offline: boolean; json: boolean };
 export type HelpArgs = { command: "help" };
 export type VersionArgs = { command: "version" };
-export type CliArgs = RunArgs | ValidateArgs | McpArgs | HelpArgs | VersionArgs;
+export type CliArgs = RunArgs | ValidateArgs | McpArgs | DoctorArgs | HelpArgs | VersionArgs;
 
 export const USAGE = `Usage:
   whittle run <file.whittle.json> [options]
   whittle validate <file.whittle.json> [--json]
   whittle mcp [--dir DIR]
+  whittle doctor [--env-file PATH] [--offline] [--json]   check this machine's setup
 
 Run options:
   --input TEXT            Pipeline input (default: piped stdin, else the input saved in the file)
@@ -145,6 +147,12 @@ export function parseArgs(argv: string[]): CliArgs {
     const { flags, positionals } = scan(rest, new Set(["--dir"]), new Set());
     if (positionals.length) throw new UsageError("whittle mcp takes no positional arguments; use --dir.");
     return { command: "mcp", ...(flags.has("--dir") ? { dir: flags.get("--dir")! } : {}) };
+  }
+
+  if (command === "doctor") {
+    const { flags, switches, positionals } = scan(rest, new Set(["--env-file"]), new Set(["--offline", "--json"]));
+    if (positionals.length) throw new UsageError("whittle doctor takes no positional arguments.");
+    return { command: "doctor", ...(flags.has("--env-file") ? { envFile: flags.get("--env-file")! } : {}), offline: switches.has("--offline"), json: switches.has("--json") };
   }
 
   throw new UsageError(`Unknown command "${command}".`);

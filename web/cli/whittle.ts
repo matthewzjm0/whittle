@@ -53,6 +53,29 @@ async function main(argv: string[]): Promise<number> {
 
   if (args.command === "validate") return validateCommand(args, io);
 
+  if (args.command === "doctor") {
+    const { runDoctor, formatChecks, SERVER_ENV_FILE } = await import("./doctor");
+    const { readFile } = await import("node:fs/promises");
+    // On a mini PC the service's settings live in /etc/whittle/whittle.env, not in the shell: read it when present.
+    const envPath = args.envFile ?? SERVER_ENV_FILE;
+    let envFile: { path: string; text: string } | undefined;
+    try { envFile = { path: envPath, text: await readFile(envPath, "utf8") }; }
+    catch (error) {
+      if (args.envFile) {
+        const denied = (error as NodeJS.ErrnoException).code === "EACCES";
+        process.stderr.write(`whittle: cannot read ${envPath}${denied ? " (run as root, for example with sudo)" : ""}.\n`);
+        return EXIT.failed;
+      }
+      if ((error as NodeJS.ErrnoException).code === "EACCES") process.stderr.write(`whittle: ${envPath} exists but cannot be read; run as root to include it.\n`);
+    }
+    const checks = await runDoctor({
+      env: process.env, ...(envFile ? { envFile } : {}), nodeVersion: process.version, offline: args.offline,
+      probe: async (url) => (await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) })).status,
+    });
+    process.stdout.write(args.json ? `${JSON.stringify({ checks }, null, 2)}\n` : formatChecks(checks));
+    return checks.some((check) => check.status === "fail") ? EXIT.failed : EXIT.ok;
+  }
+
   if (args.command === "mcp") {
     try {
       const { startMcpServer } = await import("./mcp/server");
