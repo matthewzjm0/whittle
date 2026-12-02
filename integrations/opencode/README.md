@@ -22,6 +22,8 @@ The script copies the server, the `whittle` skill and the commands into `~/.conf
 
 Pipelines are read from `~/.whittle/pipelines` (created on first start), or from `WHITTLE_PIPELINES_DIR`. API keys come only from the environment OpenCode was started in (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and the others in the main repo's `web/docs/cli-and-mcp.md`). Runs are capped at 50 model calls and 30 minutes unless you or the agent set lower limits.
 
+**Getting pipelines into that folder:** if the Whittle web app runs on the same computer (opened at `http://localhost:3000`), open a pipeline and click **Publish to agents**; it is saved straight into `~/.whittle/pipelines`. Publish again after editing. You can also paste a share code or Copy as text into the chat and ask the agent to save it, or copy an exported `.whittle.json` file into the folder.
+
 ## Rebuild
 
 From `web/`: `npm run plugin:build` rebuilds `dist/whittle.cjs` for both the Claude Code and OpenCode integrations.
