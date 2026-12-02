@@ -74,6 +74,13 @@ export function registerWhittleTools(server: McpServer, handlers: McpHandlers, c
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, (args) => respond(() => handlers.getPipeline(args)));
 
+  server.registerTool("plan_pipeline", {
+    title: "Plan pipeline for Claude",
+    description: "Return a pipeline as an ordered step list for running it with Claude Code's own subagents on the user's Claude plan (no API keys, no model calls here). Each step has its kind, inputs, instructions, next steps and a claude_model (opus, sonnet or haiku); non-Anthropic models are swapped (Haiku for workers, Sonnet otherwise) and listed in swaps. Use only when the user asks to run a pipeline with Claude.",
+    inputSchema: { name: nameField },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, (args) => respond(() => handlers.planPipelineForClaude(args)));
+
   server.registerTool("get_run", {
     title: "Get run",
     description: "Status (running, completed, failed, stopped), output, error, cost, model calls, elapsed time and recent events of a run.",

@@ -23,6 +23,14 @@ Remaining work. Delete this folder once everything is done.
 - [ ] Push the `v0.2.0` tag from your machine.
 - [ ] When ready: merge the PR, then bump to 0.3.0 (CHANGELOG "Unreleased" is ready).
 
+## Next up (Dec 2)
+- [ ] Test **Run with Claude** (subscription mode) on the laptop: update the plugin, Publish Pipeline 2, ask Claude Code "run Pipeline 2 with Claude".
+- [ ] Test the OpenCode integration on Windows (manual setup).
+- [ ] Try other agent software (Hermes Agent, others) against the `whittle` MCP server.
+- [ ] UI changes (to be listed).
+- [ ] Later: Android phone as SMS gateway for notifications; Claude Code on the mini PC once it has network (Wi-Fi via USB-stick wpasupplicant).
+- [ ] Later: "Claude model" picker on blocks in the app.
+
 ## Known issues
 - A run's checkpoint is rewritten after every block (whole state each time); fine at current limits, worth revisiting for very large fan-outs.
 - MCP progress notifications during `wait: true` are not covered by automated tests (manual check in `web/docs/manual-testing.md`).

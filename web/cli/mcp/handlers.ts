@@ -1,6 +1,7 @@
 // MCP tool handlers as plain async functions, independent of the stdio transport (see server.ts),
 // so they can be tested with a fake model adapter. Runs execute in-process through the server's
 // RunManager with history kept in memory only; API keys come from the environment at run start.
+import { planForClaude } from "./claude-plan";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { BUDGET_LIMITS } from "../../lib/pipeline/budget";
@@ -444,6 +445,12 @@ export function createMcpHandlers(context: McpContext) {
     return { file: loaded.file, format: args.format === "json" ? "json" : "markdown", content: args.format === "json" ? text : createPipelineMarkdown(text) };
   }
 
+  /** Ordered step list for the Run with Claude mode: Claude Code carries the steps out with its own subagents. */
+  async function planPipelineForClaude(argsValue: unknown) {
+    const loaded = await load(record(argsValue).name);
+    return { file: loaded.file, ...planForClaude(loaded.pipeline) };
+  }
+
   /** Stops every running run and waits for them to settle (server shutdown). */
   async function shutdown() {
     const running = manager.list().filter((item) => item.status === "running").map((item) => item.id);
@@ -451,7 +458,7 @@ export function createMcpHandlers(context: McpContext) {
     await Promise.all(running.map((id) => settledWithin(id, 10_000)));
   }
 
-  return { listPipelines, validatePipeline: validate, runPipeline: run, startLibraryRun, getRun, stopRun, savePipeline, getPipeline, shutdown };
+  return { listPipelines, validatePipeline: validate, runPipeline: run, startLibraryRun, getRun, stopRun, savePipeline, getPipeline, planPipelineForClaude, shutdown };
 }
 
 export type McpHandlers = ReturnType<typeof createMcpHandlers>;

@@ -15,6 +15,7 @@ Whittle pipelines are graphs of steps (model calls, agents, conditions, checks w
 - `get_run { run_id }` / `stop_run { run_id }`: follow or stop a run.
 - `save_pipeline { content, file_name?, overwrite? }`: saves a pipeline from JSON or shared pipeline Markdown.
 - `get_pipeline { name, format? }`: returns a pipeline as shareable Markdown (default) or JSON.
+- `plan_pipeline { name }`: an ordered step list for running a pipeline with Claude's own subagents on the user's Claude plan. Use it only through the `whittle-claude` skill, when the user asks to run with Claude instead of API keys.
 
 ## How to work
 

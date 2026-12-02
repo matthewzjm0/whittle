@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **Run with Claude (Claude Code plugin).** New `plan_pipeline` MCP tool and `whittle-claude` skill: Claude Code carries out a pipeline itself with its own subagents on the user's Claude plan, with no API keys. Non-Anthropic models are swapped for Haiku (workers) or Sonnet (everything else) and reported.
 - **Web research on Model blocks.** Model blocks can call `web_search` and `fetch_page` on their own, through the same guarded transport as the Web search and Fetch page blocks. The search provider (SearXNG address or Brave Search with a memory-only key) is set once per run (`webResearch` in run requests; server default from `WHITTLE_SEARCH_PROVIDER`, `WHITTLE_SEARXNG_URL`, `WHITTLE_BRAVE_KEY` for server mode, CLI and MCP). Web is on by default for single Model blocks when a provider is configured, unless a block sets `tools.web: false`; such a block runs a bounded tool loop (`maxSteps`) in which every model call counts toward run limits, with tool calls shown as step events. Without a provider, Model blocks make one call exactly as before.
 - **`install.sh --with-searxng`** installs a private SearXNG on `127.0.0.1:8888` and points Whittle at it (sets `PIPELINE_ALLOW_LOOPBACK=true`; see `web/docs/mini-pc.md` for the tradeoff).
 - **Background runs.** Pipeline chats run on the server and keep going after the tab closes or reloads; the reply is delivered when the page comes back. Stop cancels the run on the server. On by default; can be turned off in Settings.
