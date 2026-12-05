@@ -1,7 +1,7 @@
 // MCP tool handlers as plain async functions, independent of the stdio transport (see server.ts),
 // so they can be tested with a fake model adapter. Runs execute in-process through the server's
 // RunManager with history kept in memory only; API keys come from the environment at run start.
-import { planForClaude } from "./claude-plan";
+import { openInWhittleUrl, pipelineDiagram, planForClaude } from "./claude-plan";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { BUDGET_LIMITS } from "../../lib/pipeline/budget";
@@ -247,7 +247,7 @@ export function createMcpHandlers(context: McpContext) {
   async function validate(args: unknown) {
     const { file, pipeline } = await load(record(args).name);
     const report = validatePipeline(pipeline, context.env, { agentToolsEnabled: context.config.agentTools });
-    return { ...describe(file, report, pipeline), errors: report.errors, warnings: report.warnings };
+    return { ...describe(file, report, pipeline), errors: report.errors, warnings: report.warnings, diagram: pipelineDiagram(planForClaude(pipeline)), open_url: openInWhittleUrl(file, context.env) };
   }
 
   function eventView(event: RunEvent, labels: Map<string, string> | undefined) {
@@ -434,7 +434,7 @@ export function createMcpHandlers(context: McpContext) {
     if (existing && args.overwrite !== true) throw new McpToolError(`"${fileName}" already exists. Pass overwrite: true to replace it, or choose another file_name.`);
     await fs.writeFile(target, `${text}\n`, { encoding: "utf8", flag: existing ? "w" : "wx" })
       .catch(() => { throw new McpToolError("The pipeline file could not be written."); });
-    return { saved: true, file: fileName, name: parsed.name, blocks: parsed.graph.nodes.length, models: parsed.models.map((model) => model.name) };
+    return { saved: true, file: fileName, name: parsed.name, blocks: parsed.graph.nodes.length, models: parsed.models.map((model) => model.name), diagram: pipelineDiagram(planForClaude(parsed)), open_url: openInWhittleUrl(fileName, context.env) };
   }
 
   /** Returns a pipeline as shareable Markdown (readable steps plus the importable data block) or as JSON. */
@@ -448,7 +448,8 @@ export function createMcpHandlers(context: McpContext) {
   /** Ordered step list for the Run with Claude mode: Claude Code carries the steps out with its own subagents. */
   async function planPipelineForClaude(argsValue: unknown) {
     const loaded = await load(record(argsValue).name);
-    return { file: loaded.file, ...planForClaude(loaded.pipeline) };
+    const plan = planForClaude(loaded.pipeline);
+    return { file: loaded.file, diagram: pipelineDiagram(plan), open_url: openInWhittleUrl(loaded.file, context.env), ...plan };
   }
 
   /** Stops every running run and waits for them to settle (server shutdown). */

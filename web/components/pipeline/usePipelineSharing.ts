@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
+import { autoLayout, blocksOverlap } from "./auto-layout";
 import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
 import { withTabs, workspaceSecrets } from "./studio-helpers";
 import { isPipelineSaved } from "./studio-state";
@@ -120,6 +121,9 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
     if (busy) return;
     try {
       const result = importPipelineFile(text, state);
+      // Pipelines written by agents or by hand can stack blocks on top of each other; spread those out.
+      const tidied = blocksOverlap(result.pipeline.graph);
+      if (tidied) result.pipeline = { ...result.pipeline, graph: autoLayout(result.pipeline.graph) };
       clearUndo();
       setState((prev) => ({ ...prev, models: result.models, customBlocks: result.customBlocks, pipelines: [...prev.pipelines, result.pipeline],
         activePipelineId: result.pipeline.id, graph: result.pipeline.graph, pipelineName: result.pipeline.name, input: result.pipeline.input,
@@ -129,6 +133,7 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
       const added = [
         result.addedModels.length ? `Added ${result.addedModels.length} model${result.addedModels.length === 1 ? "" : "s"} without API keys (${result.addedModels.join(", ")}); add keys before running.` : "",
         result.addedBlocks.length ? `Added ${result.addedBlocks.length} custom block${result.addedBlocks.length === 1 ? "" : "s"}.` : "",
+        tidied ? "Its blocks overlapped, so they were arranged automatically." : "",
       ].filter(Boolean).join(" ");
       setStatus(`Imported "${result.pipeline.name}". Review it and click Save before running it in Chat.${added ? ` ${added}` : ""}`);
     } catch (e) {
@@ -153,6 +158,27 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
     }
   }
 
+  /** Pipelines in the agents library (~/.whittle/pipelines, or the server's library), including ones agents built. */
+  async function listLibrary(): Promise<Array<{ file: string; name?: string; description?: string; valid: boolean }>> {
+    const response = await fetch("/api/pipeline", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "library-list" }) });
+    const data = await response.json().catch(() => ({})) as { error?: string; pipelines?: Array<{ file: string; name?: string; description?: string; valid: boolean }> };
+    if (!response.ok) throw new Error(data.error ?? "The agents library could not be read.");
+    return data.pipelines ?? [];
+  }
+
+  /** Opens a library pipeline as an unsaved draft, as an import would. */
+  async function openFromLibrary(name: string) {
+    if (busy) return;
+    try {
+      const response = await fetch("/api/pipeline", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "library-get", name }) });
+      const data = await response.json().catch(() => ({})) as { error?: string; content?: string };
+      if (!response.ok || typeof data.content !== "string") { setError(data.error ?? "That pipeline could not be opened."); return; }
+      importPipelineText(data.content);
+    } catch {
+      setError("The server could not be reached.");
+    }
+  }
+
   async function importPipeline(file: File | undefined) {
     if (!file || busy) return;
     if (file.size > PIPELINE_FILE_MAX_CHARS * 4) { setError("Pipeline file is larger than 2 MiB."); return; }
@@ -161,6 +187,6 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
 
   return {
     pasteOpen, setPasteOpen, pastePassword, setPastePassword, shareOpen, setShareOpen, sharePassword, setSharePassword, pasteText, setPasteText,
-    copyPipelineAsText, publishToAgents, copyShareCode, importPasted, exportPipeline, importPipeline,
+    copyPipelineAsText, publishToAgents, copyShareCode, importPasted, exportPipeline, importPipeline, listLibrary, openFromLibrary,
   };
 }

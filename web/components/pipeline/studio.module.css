@@ -392,3 +392,5 @@
 .restorePreview { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 12px; }
 .restorePreview ul { margin: 0; padding-left: 18px; color: var(--text-dim); }
 .restorePreview small { color: var(--text-dim); line-height: 1.6; }
+
+.agentLibraryNote { margin: 6px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.4; }

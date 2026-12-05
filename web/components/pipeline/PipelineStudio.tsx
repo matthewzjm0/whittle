@@ -152,6 +152,17 @@ export function PipelineStudio() {
   const sharing = usePipelineSharing({ state, setState, busy: !!busy, activePipeline, setError, setStatus, clearUndo,
     onOpened: () => { setSelectedId(null); setNodeStatuses({}); setOutputs({}); setSidebarOpen(false); setTab("pipeline"); } });
 
+  // "Open in Whittle" links from agents: /builder?open=<library file> opens that pipeline once the workspace has loaded.
+  const openFromLink = useEffectEvent(() => {
+    const params = new URLSearchParams(window.location.search);
+    const name = params.get("open");
+    if (!name) return;
+    params.delete("open");
+    window.history.replaceState(null, "", `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`);
+    void sharing.openFromLibrary(name);
+  });
+  useEffect(() => { if (ready) openFromLink(); }, [ready]);
+
   function pushUndo(previous: PipelineGraph, coalesce: boolean) {
     // Small edits (typing, dragging) merge into one undo step only while they keep coming: after a second's pause the
     // next edit starts a new step, so one Ctrl+Z never wipes a long editing session.

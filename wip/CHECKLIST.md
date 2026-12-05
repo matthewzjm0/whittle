@@ -30,6 +30,8 @@ Remaining work. Delete this folder once everything is done.
 - [ ] UI changes (to be listed).
 - [ ] Later: Android phone as SMS gateway for notifications; Claude Code on the mini PC once it has network (Wi-Fi via USB-stick wpasupplicant).
 - [ ] Later: "Claude model" picker on blocks in the app.
+- [ ] Try a 24/7 assistant (OpenClaw or Hermes Agent) on the laptop in alert-only mode: watch email/tickets, message you with a plan, call Whittle pipelines through MCP; later on the mini PC.
+- [ ] Test "Open in Whittle" links and **Open from agents** with a pipeline Claude Code builds.
 
 ## Known issues
 - A run's checkpoint is rewritten after every block (whole state each time); fine at current limits, worth revisiting for very large fan-outs.

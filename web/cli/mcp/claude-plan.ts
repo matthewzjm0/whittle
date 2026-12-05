@@ -135,3 +135,45 @@ export function planForClaude(pipeline: { name: string; input: string; graph: Pi
   for (const node of graph.nodes) if (!seen.has(node.id)) unsupported.push(`${node.label}: not connected to Start; skipped`);
   return { name: pipeline.name, default_input: pipeline.input, steps, swaps, unsupported };
 }
+
+/**
+ * A small text drawing of a pipeline for chat replies: steps top to bottom, parallel steps as a branch list,
+ * and loops and branches spelled out. Built from the same order as the Claude plan.
+ */
+export function pipelineDiagram(plan: ClaudePlan): string {
+  const byId = new Map(plan.steps.map((step) => [step.id, step]));
+  const label = (step: ClaudePlanStep) => {
+    const role = ["start", "output", "model"].includes(step.kind) ? "" : step.kind;
+    const model = step.original_model ?? "";
+    const tags = [role, model].filter(Boolean).join(" · ");
+    return tags ? `${step.label} (${tags})` : step.label;
+  };
+  // Longest-path level over forward inputs, so steps that can run together share a level.
+  const level = new Map<string, number>();
+  for (const step of plan.steps) level.set(step.id, step.inputs.length ? Math.max(...step.inputs.map((id) => level.get(id) ?? 0)) + 1 : 0);
+  const levels: ClaudePlanStep[][] = [];
+  for (const step of plan.steps) (levels[level.get(step.id)!] ??= []).push(step);
+
+  const lines: string[] = [];
+  levels.forEach((group, index) => {
+    if (index > 0) lines.push(group.length > 1 ? `   ↓ ${group.length} in parallel` : levels[index - 1].length > 1 ? "   ↓ joins" : "   ↓");
+    if (group.length === 1) lines.push(label(group[0]));
+    else group.forEach((step, i) => lines.push(`${i === group.length - 1 ? "└─" : "├─"} ${label(step)}`));
+  });
+  const notes: string[] = [];
+  for (const step of plan.steps) {
+    const name = (id: string) => byId.get(id)?.label ?? id;
+    if (step.next.pass || step.next.fail) {
+      const pass = (step.next.pass ?? []).map(name).join(", ") || "stop";
+      const fail = (step.next.fail ?? []).map(name).join(", ") || "stop";
+      notes.push(`${step.label}: pass → ${pass}; fail → ${fail}`);
+    }
+  }
+  return [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
+}
+
+/** Link that opens a library pipeline in the web app's editor (the app must be running). */
+export function openInWhittleUrl(file: string, env: Record<string, string | undefined> = process.env): string {
+  const base = (env.WHITTLE_WEB_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
+  return `${base}/builder?open=${encodeURIComponent(file)}`;
+}

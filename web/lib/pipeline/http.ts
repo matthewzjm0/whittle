@@ -60,7 +60,7 @@ export function runManager(): RunManager {
   return holder[RUN_MANAGER_KEY]!;
 }
 
-const LIBRARY_MODES = new Set(["library-save", "library-list"]);
+const LIBRARY_MODES = new Set(["library-save", "library-list", "library-get"]);
 
 /**
  * The server's pipeline library: the folder the network MCP endpoint reads, so agents can find pipelines that
@@ -78,6 +78,12 @@ async function handleLibraryRequest(body: Record<string, unknown>, authority: st
     if (body.mode === "library-list") {
       if (Object.keys(body).some((key) => key !== "mode")) throw new PipelineError("request");
       return { status: 200, data: await hub.handlers.listPipelines() };
+    }
+    if (body.mode === "library-get") {
+      // Opens a library pipeline (for example one an agent built) in the editor; read-only, by file name.
+      if (Object.keys(body).some((key) => !["mode", "name"].includes(key)) || typeof body.name !== "string") throw new PipelineError("request");
+      const loaded = await hub.handlers.getPipeline({ name: body.name, format: "json" });
+      return { status: 200, data: { file: loaded.file, content: loaded.content } };
     }
     if (Object.keys(body).some((key) => !["mode", "content", "overwrite"].includes(key))
       || typeof body.content !== "string" || (body.overwrite !== undefined && typeof body.overwrite !== "boolean")) throw new PipelineError("request");
