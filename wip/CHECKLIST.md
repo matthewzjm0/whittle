@@ -43,7 +43,7 @@ Quick click-through in the web app (about 10 minutes):
 - [ ] Run limits: set a model-call limit of 1 and see "Limit reached"
 - [ ] whittle doctor on the mini PC
 
-Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo, Copy as text/Paste pass; backup downloads.
+Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo, Copy as text/Paste, encrypted share code, backup, run limits, whittle doctor and Publish to agents pass. Background run (test 8) fails.
 Fix later:
 - [ ] Background run failed: after closing and reopening the tab, the chat only offered "Retry last message" (no reply delivered). Check the Runs tab entry and server log (`journalctl -u whittle`).
 - [ ] Failed messages should be removed from the chat automatically instead of staying with a Retry button.
