@@ -26,8 +26,8 @@ Remaining work. Delete this folder once everything is done.
 ## 0.3.0 release test (real use, not automated)
 Already tried for real: Windows web app, add model, export, share codes, Claude Code plugin (install, list, fix/save, run with API key), Ubuntu mini PC install and sign-in.
 
-Must test (needs the 3 waiting commits pushed for the last four):
-- [ ] Mini PC web app: chat reply from a model
+Must test (needs the waiting commits pushed for the last four):
+- [x] Mini PC web app: chat reply from a model
 - [ ] Publish to agents, then Open from agents lists it
 - [ ] Claude Code plugin update; "list my Whittle pipelines"; "run Pipeline 2"
 - [ ] "run Pipeline 2 with Claude" (subscription mode)
@@ -35,13 +35,13 @@ Must test (needs the 3 waiting commits pushed for the last four):
 - [ ] Network MCP: Claude Code on the laptop connected to the mini PC
 
 Quick click-through in the web app (about 10 minutes):
-- [ ] Autosave, tabs, stars, search
-- [ ] Undo and redo (Ctrl+Shift+Z)
-- [ ] Copy as text, Paste pipeline, encrypted share code
-- [ ] Settings: workspace backup and restore
+- [x] Autosave, tabs, stars, search
+- [x] Undo and redo (Ctrl+Shift+Z)
+- [x] Copy as text, Paste pipeline, encrypted share code
+- [x] Settings: workspace backup and restore
 - [ ] Background run: start a pipeline chat, close the tab, reopen; Runs tab shows it
-- [ ] Run limits: set a model-call limit of 1 and see "Limit reached"
-- [ ] whittle doctor on the mini PC
+- [x] Run limits: set a model-call limit of 1 and see "Limit reached"
+- [x] whittle doctor on the mini PC
 
 Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo, Copy as text/Paste, encrypted share code, backup, run limits, whittle doctor and Publish to agents pass. Background run (test 8) fails.
 Fix later:
