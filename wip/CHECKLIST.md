@@ -23,6 +23,30 @@ Remaining work. Delete this folder once everything is done.
 - [ ] Push the `v0.2.0` tag from your machine.
 - [ ] When ready: merge the PR, then bump to 0.3.0 (CHANGELOG "Unreleased" is ready).
 
+## 0.3.0 release test (real use, not automated)
+Already tried for real: Windows web app, add model, export, share codes, Claude Code plugin (install, list, fix/save, run with API key), Ubuntu mini PC install and sign-in.
+
+Must test (needs the 3 waiting commits pushed for the last four):
+- [ ] Mini PC web app: chat reply from a model
+- [ ] Publish to agents, then Open from agents lists it
+- [ ] Claude Code plugin update; "list my Whittle pipelines"; "run Pipeline 2"
+- [ ] "run Pipeline 2 with Claude" (subscription mode)
+- [ ] Claude builds a small pipeline; the Open in Whittle link opens it
+- [ ] Network MCP: Claude Code on the laptop connected to the mini PC
+
+Quick click-through in the web app (about 10 minutes):
+- [ ] Autosave, tabs, stars, search
+- [ ] Undo and redo (Ctrl+Shift+Z)
+- [ ] Copy as text, Paste pipeline, encrypted share code
+- [ ] Settings: workspace backup and restore
+- [ ] Background run: start a pipeline chat, close the tab, reopen; Runs tab shows it
+- [ ] Run limits: set a model-call limit of 1 and see "Limit reached"
+- [ ] whittle doctor on the mini PC
+
+Can ship as untested: OpenCode, schedules, webhooks, SearXNG/Brave web research, native Anthropic/Gemini, headless CLI.
+
+Release: bump to 0.3.0, move CHANGELOG Unreleased to 0.3.0, merge into main, tag v0.3.0 (each step with the owner's OK).
+
 ## Next up (Dec 2)
 - [ ] Test **Run with Claude** (subscription mode) on the laptop: update the plugin, Publish Pipeline 2, ask Claude Code "run Pipeline 2 with Claude".
 - [ ] Test the OpenCode integration on Windows (manual setup).
