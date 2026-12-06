@@ -43,6 +43,11 @@ Quick click-through in the web app (about 10 minutes):
 - [ ] Run limits: set a model-call limit of 1 and see "Limit reached"
 - [ ] whittle doctor on the mini PC
 
+Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo, Copy as text/Paste pass; backup downloads.
+Fix later:
+- [ ] Background run failed (details to collect: did the reply return, what did the Runs tab show).
+- [ ] Remove password-encrypted share codes (owner: not needed); keep plain WHITTLE1. codes.
+
 Can ship as untested: OpenCode, schedules, webhooks, SearXNG/Brave web research, native Anthropic/Gemini, headless CLI.
 
 Release: bump to 0.3.0, move CHANGELOG Unreleased to 0.3.0, merge into main, tag v0.3.0 (each step with the owner's OK).
