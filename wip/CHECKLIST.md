@@ -49,6 +49,9 @@ Fix later:
 - [ ] Failed messages should be removed from the chat automatically instead of staying with a Retry button.
 - [ ] Remove password-encrypted share codes (owner: not needed); keep plain WHITTLE1. codes.
 
+- [ ] Loops (check/condition fail edges that retry): rework how they behave, make them easier to build and understand in the editor, and easier to test (details from the owner to collect).
+- [ ] Simplify the UI (ideas: one Share menu for the seven sharing buttons, hide custom blocks and blueprints behind More, cleaner block cards).
+
 Can ship as untested: OpenCode, schedules, webhooks, SearXNG/Brave web research, native Anthropic/Gemini, headless CLI.
 
 Release: bump to 0.3.0, move CHANGELOG Unreleased to 0.3.0, merge into main, tag v0.3.0 (each step with the owner's OK).
