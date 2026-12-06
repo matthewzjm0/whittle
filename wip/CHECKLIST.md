@@ -47,10 +47,10 @@ Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo,
 Fix later:
 - [ ] Background run failed: after closing and reopening the tab, the chat only offered "Retry last message" (no reply delivered). Check the Runs tab entry and server log (`journalctl -u whittle`).
 - [ ] Failed messages should be removed from the chat automatically instead of staying with a Retry button.
-- [ ] Remove password-encrypted share codes (owner: not needed); keep plain WHITTLE1. codes.
+- [x] Remove password-encrypted share codes (owner: not needed); keep plain WHITTLE1. codes.
 
 - [ ] Loops (check/condition fail edges that retry): rework how they behave, make them easier to build and understand in the editor, and easier to test (details from the owner to collect).
-- [ ] Simplify the UI (ideas: one Share menu for the seven sharing buttons, hide custom blocks and blueprints behind More, cleaner block cards).
+- [x] Simplify the UI (first pass done Dec 6; ideas were: one Share menu for the seven sharing buttons, hide custom blocks and blueprints behind More, cleaner block cards).
 
 - [ ] Review `npm audit` warnings (12 reported on Dec 6: 7 moderate, 3 high, 2 critical); update only what is safe, never `npm audit fix --force`.
 
