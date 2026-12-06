@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-06)
 
 ### Changed
 - **Simpler interface.** One home for models (Settings → + Add model; other screens link there). The Pipelines section has **+ New** and a **⋯** menu (Import…, Open from agents); the open pipeline's row has its own **⋯** (Duplicate, Share…, Publish to agents). Import… takes a file or pasted text and codes; Share… copies a share code or text, or downloads the file. Chat picks a model or pipeline from one list. Settings shows run limits, autosave and backup, with the rest under Advanced. Most explanatory text is gone; the canvas tips are behind a **?** button.

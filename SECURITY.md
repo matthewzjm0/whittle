@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Whittle is alpha software. Security fixes are made on the `main` branch and included in the next release. Only the latest release receives fixes; older releases, including the MIT-licensed v0.1.0 and v0.2.0, are not patched.
+Whittle is alpha software. Security fixes are made on the `main` branch and included in the next release. Only the latest release receives fixes; older releases (v0.1.0, v0.2.0) are not patched.
 
 ## Reporting a vulnerability
 

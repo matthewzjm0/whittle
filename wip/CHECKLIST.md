@@ -56,7 +56,7 @@ Fix later:
 
 Can ship as untested: OpenCode, schedules, webhooks, SearXNG/Brave web research, native Anthropic/Gemini, headless CLI.
 
-Release: bump to 0.3.0, move CHANGELOG Unreleased to 0.3.0, merge into main, tag v0.3.0 (each step with the owner's OK).
+Release: [x] version 0.3.0 and CHANGELOG (Dec 6); [ ] merge into main; [ ] tag v0.3.0 (each with the owner's OK).
 
 ## Next up (Dec 2)
 - [ ] Test **Run with Claude** (subscription mode) on the laptop: update the plugin, Publish Pipeline 2, ask Claude Code "run Pipeline 2 with Claude".

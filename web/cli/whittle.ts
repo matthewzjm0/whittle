@@ -9,7 +9,7 @@ import { SetupError } from "./engine";
 import { EXIT, runCommand, validateCommand, truthy } from "./commands";
 import type { CommandIo } from "./commands";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 /** Reads stdin only when something is piped or redirected from a file; a terminal or /dev/null is ignored. */
 async function readStdin(): Promise<string | undefined> {
