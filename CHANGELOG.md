@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+- **Simpler interface.** One home for models (Settings → + Add model; other screens link there). The Pipelines section has **+ New** and a **⋯** menu (Import…, Open from agents); the open pipeline's row has its own **⋯** (Duplicate, Share…, Publish to agents). Import… takes a file or pasted text and codes; Share… copies a share code or text, or downloads the file. Chat picks a model or pipeline from one list. Settings shows run limits, autosave and backup, with the rest under Advanced. Most explanatory text is gone; the canvas tips are behind a **?** button.
+
+### Removed
+- Password-protected share codes. Plain `WHITTLE1.` codes stay; old `WHITTLE1E.` codes are refused with a clear message.
+
 ### Added
 - **Agents build, you see.** `save_pipeline`, `validate_pipeline` and `plan_pipeline` return a text `diagram` of the steps and an `open_url` (`/builder?open=<file>`, base from `WHITTLE_WEB_URL`, default `http://localhost:3000`) that opens the pipeline in the editor as a draft. New **Open from agents** button lists the agents library (`library-get` API mode). Imported pipelines whose blocks overlap are arranged automatically.
 - **Run with Claude (Claude Code plugin).** New `plan_pipeline` MCP tool and `whittle-claude` skill: Claude Code carries out a pipeline itself with its own subagents on the user's Claude plan, with no API keys. Non-Anthropic models are swapped for Haiku (workers) or Sonnet (everything else) and reported.
@@ -21,7 +27,7 @@
 - **Pipeline descriptions and example inputs** (Inspector → Pipeline details): shown in the list, searchable, exported and shared, and returned to agents by `list_pipelines` so they can pick the right pipeline.
 - **Pipeline tabs, stars and search.** Open pipelines stay as tabs; starred pipelines sort first; search covers names, block names, instructions and custom blocks.
 - **Autosave pipelines** (on by default): edits save after a short pause and when switching. Imported, pasted and generated pipelines stay unsaved for review.
-- **Share codes.** Compact `WHITTLE1.` codes, optionally password-encrypted (`WHITTLE1E.`, AES-256-GCM).
+- **Share codes.** Compact `WHITTLE1.` codes: the whole pipeline in one line of text.
 - **Share as text.** Copy as text produces readable Markdown with an importable data block; Paste pipeline imports it.
 - **Server mode for a mini PC.** Proxmox/Debian install and update scripts with a systemd service; `WHITTLE_ACCESS_TOKEN` sign-in for the web app and APIs; a network MCP endpoint at `/mcp` (Bearer token) whose runs share the web app's Runs tab; **Publish to agents** puts pipelines into the server's library. Guide: `web/docs/mini-pc.md`.
 - **Scheduled runs on the server.** A Schedules section in the Runs tab runs a pipeline from the server's library daily, on weekdays or every N hours, in a chosen time zone, with required model-call and time limits, an optional cost limit and an optional completion webhook (never returned by the API). Runs use the server's keys and appear in the Runs tab; overlapping or unrunnable firings are skipped with a reason; a firing missed while the server was down runs once at startup if it was due within the last hour. API modes `schedule-list`, `schedule-save`, `schedule-delete`, `schedule-run-now`; stored in `WHITTLE_SCHEDULES_FILE` or `schedules.json` beside the run history.

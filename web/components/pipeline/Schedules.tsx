@@ -129,9 +129,10 @@ export function Schedules({ onRunStarted }: { onRunStarted?: () => void }) {
 
   const update = (patch: Partial<Draft>) => setDraft((current) => current ? { ...current, ...patch } : current);
 
-  return <section aria-label="Schedules" className={s.detail} style={{ border: "1px solid var(--line)", borderRadius: 10, background: "var(--panel)" }}>
+  const compact = !draft && !error && !warning && (items === null || items.length === 0);
+  return <section aria-label="Schedules" className={s.detail} style={compact ? { borderTop: 0, padding: 0 } : { border: "1px solid var(--line)", borderRadius: 10, background: "var(--panel)" }}>
     <div className={s.toolbar}>
-      <p className={s.lead}><strong>Schedules</strong> run a pipeline from the server&apos;s library (the one agents see) at set times, with the server&apos;s API keys and the limits you set. Each run appears in the history below.</p>
+      <p className={s.lead} title="Runs a published pipeline at set times, with the server's API keys and the limits you set."><strong>Schedules</strong>{items && items.length > 0 ? ` (${items.length})` : ""}</p>
       <div className={s.controls}>
         {!draft && <button type="button" className={s.button} onClick={() => void openForm()}>New schedule</button>}
       </div>
@@ -174,7 +175,6 @@ export function Schedules({ onRunStarted }: { onRunStarted?: () => void }) {
         <button type="button" className={s.button} onClick={() => setDraft(null)}>Cancel</button>
       </div>
     </form>}
-    {items !== null && items.length === 0 && !draft && <p className={s.note}>No schedules yet.</p>}
     {items && items.length > 0 && <ul className={s.list}>
       {items.map((item) => <li key={item.id} className={s.run} aria-label={`Schedule ${item.name}`}>
         <div className={s.detail} style={{ borderTop: 0 }}>

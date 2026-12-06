@@ -179,6 +179,8 @@
   outline-offset: 3px;
 }
 
+.help:empty { display: none; }
+
 .help {
   margin: 8px 0 0;
   color: #8b8b91;

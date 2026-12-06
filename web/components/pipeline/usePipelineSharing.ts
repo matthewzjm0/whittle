@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, pipelineFileName, pipelineMarkdownName, PIPELINE_FILE_MAX_CHARS } from "./pipeline-file";
 import { autoLayout, blocksOverlap } from "./auto-layout";
-import { encryptPipeline, findShareCode, packPipeline, unlockPipeline } from "./pipeline-pack";
+import { packPipeline } from "./pipeline-pack";
 import { withTabs, workspaceSecrets } from "./studio-helpers";
 import { isPipelineSaved } from "./studio-state";
 import type { SavedPipeline, StudioState } from "./studio-state";
@@ -26,9 +26,6 @@ type SharingOptions = {
 /** Pipeline sharing: export/import files, copy as text, share codes, paste, and publishing for agents. */
 export function usePipelineSharing({ state, setState, busy, activePipeline, setError, setStatus, clearUndo, onOpened }: SharingOptions) {
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [pastePassword, setPastePassword] = useState("");
-  const [shareOpen, setShareOpen] = useState(false);
-  const [sharePassword, setSharePassword] = useState("");
   const [pasteText, setPasteText] = useState("");
 
   function pipelineFileText(): string {
@@ -89,31 +86,21 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
     }
   }
 
-  /** Copies a compact share code; with a password it is encrypted (AES-GCM) so only people with the password can open it. */
+  /** Copies a compact share code: the pipeline file, compressed into one line (not encrypted). */
   async function copyShareCode() {
     if (!activePipeline) return;
     try {
-      const fileText = pipelineFileText();
-      const code = sharePassword ? await encryptPipeline(fileText, sharePassword) : packPipeline(fileText);
+      const code = packPipeline(pipelineFileText());
       try { await navigator.clipboard.writeText(code); }
-      catch { setError("The clipboard is unavailable in this browser. Use Copy as text or Export pipeline instead."); return; }
-      setShareOpen(false); setSharePassword(""); setError("");
-      setStatus(sharePassword
-        ? `Copied an encrypted share code for "${state.pipelineName.trim() || "Untitled pipeline"}". Send the password separately. API keys are not included.`
-        : `Copied a share code for "${state.pipelineName.trim() || "Untitled pipeline"}" (${code.length} characters). API keys are not included.`);
+      catch { setError("The clipboard is unavailable in this browser. Use Copy as text or Download file instead."); return; }
+      setError("");
+      setStatus(`Copied a share code for "${state.pipelineName.trim() || "Untitled pipeline"}" (${code.length} characters). API keys are not included.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to create a share code.");
     }
   }
 
-  async function importPasted() {
-    const code = findShareCode(pasteText);
-    if (code?.encrypted) {
-      if (!pastePassword) { setError("This share code is password-protected. Enter its password."); return; }
-      try { importPipelineText(await unlockPipeline(pasteText, pastePassword)); setPastePassword(""); }
-      catch (e) { setError(e instanceof Error ? e.message : "Unable to open this share code."); }
-      return;
-    }
+  function importPasted() {
     importPipelineText(pasteText);
   }
 
@@ -186,7 +173,7 @@ export function usePipelineSharing({ state, setState, busy, activePipeline, setE
   }
 
   return {
-    pasteOpen, setPasteOpen, pastePassword, setPastePassword, shareOpen, setShareOpen, sharePassword, setSharePassword, pasteText, setPasteText,
+    pasteOpen, setPasteOpen, pasteText, setPasteText,
     copyPipelineAsText, publishToAgents, copyShareCode, importPasted, exportPipeline, importPipeline, listLibrary, openFromLibrary,
   };
 }

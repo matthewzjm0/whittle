@@ -15,7 +15,7 @@ type RunsViewProps = {
 export function RunsView({ state, onOpenConversation, onResume }: RunsViewProps) {
   return <>
     <div className={s.pageToolbar}>
-      <div><span className={s.eyebrow}>BACKGROUND RUNS</span><h1>Run history</h1></div>
+      <div><h1>Runs</h1></div>
     </div>
     <RunHistory hasConversation={(id) => state.conversations.some((c) => c.id === id)}
       onOpenConversation={onOpenConversation}

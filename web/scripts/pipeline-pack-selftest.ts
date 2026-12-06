@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { deflateSync } from "fflate";
 import { createPipelineFile, createPipelineMarkdown, importPipelineFile, PipelineFileError } from "../components/pipeline/pipeline-file";
-import { encryptPipeline, findShareCode, packPipeline, PipelinePackError, unlockPipeline, unpackPipeline } from "../components/pipeline/pipeline-pack";
+import { findShareCode, packPipeline, unpackPipeline } from "../components/pipeline/pipeline-pack";
 import { initialState, restoreState, serializeState } from "../components/pipeline/studio-state";
 import { defaultGraph } from "../lib/pipeline/runner";
 
@@ -19,18 +19,11 @@ export function registerPipelinePackTests(test: (name: string, run: () => void |
     assert.throws(() => importPipelineFile("WHITTLE1.AAAAAAAAAAAA", initialState()), PipelineFileError);
   });
 
-  test("encrypted share codes need the right password and reveal nothing without it", async () => {
-    const code = await encryptPipeline(fileText(), "correct horse");
-    assert.match(code, /^WHITTLE1E\./);
-    assert.ok(!code.includes("Packed"));
+  test("old password-protected share codes are refused with a clear message", () => {
+    const code = `WHITTLE1E.${b64url(new Uint8Array(64).fill(7))}`;
     assert.equal(findShareCode(code)?.encrypted, true);
-    assert.equal(await unlockPipeline(`msg\n${code}`, "correct horse"), fileText());
-    await assert.rejects(unlockPipeline(code, "wrong password"), /Wrong password/);
-    assert.throws(() => unpackPipeline(code), /password-protected/);
-    assert.throws(() => importPipelineFile(code, initialState()), /password-protected/);
-    await assert.rejects(encryptPipeline(fileText(), "short"), PipelinePackError);
-    // Same input, different salt and IV each time.
-    assert.notEqual(await encryptPipeline(fileText(), "correct horse"), code);
+    assert.throws(() => unpackPipeline(code), /no longer supported/);
+    assert.throws(() => importPipelineFile(code, initialState()), /no longer supported/);
   });
 
   test("a share code that inflates past 2 MiB is refused without unpacking it all", () => {

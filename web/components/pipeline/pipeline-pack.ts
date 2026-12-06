@@ -3,13 +3,10 @@ import { deflateSync, Inflate, strFromU8, strToU8 } from "fflate";
 /**
  * Compact share codes for pipeline files.
  *   WHITTLE1.<base64url(deflate(json))>                    packed
- *   WHITTLE1E.<base64url(salt16 | iv12 | AES-GCM(deflate))> packed and password-encrypted
- * Encryption uses PBKDF2-SHA256 (310,000 iterations) to derive an AES-256-GCM key; without the password
- * the code reveals nothing but its length. Codes never contain API keys: they wrap an exported file.
+ *   WHITTLE1E.<...>                                         old password-protected form, recognised only to refuse it
+ * Codes are compressed, not encrypted: anyone with the code can read the pipeline. They never contain API keys.
  */
 export const PACK_PREFIX = "WHITTLE1.";
-export const ENCRYPTED_PREFIX = "WHITTLE1E.";
-const PBKDF2_ITERATIONS = 310_000;
 /** Decompressed size cap, matching the pipeline file limit, so a crafted code cannot exhaust memory. */
 const MAX_UNPACKED_BYTES = 2 * 1024 * 1024;
 /** A share code counts only on a line of its own, so a code quoted inside a prompt or description is just text. */
@@ -64,45 +61,11 @@ export function packPipeline(fileText: string): string {
   return PACK_PREFIX + toBase64Url(deflateSync(strToU8(fileText), { level: 9 }));
 }
 
-/** Unpacks a plain share code; throws for encrypted codes, which need unlockPipeline. */
+/** Unpacks a share code; password-protected codes (WHITTLE1E.) are no longer supported. */
 export function unpackPipeline(text: string): string {
   const code = findShareCode(text);
   if (!code) throw new PipelinePackError("No Whittle share code found.");
-  if (code.encrypted) throw new PipelinePackError("This share code is password-protected. Enter its password to import it.");
+  if (code.encrypted) throw new PipelinePackError("Password-protected share codes are no longer supported. Ask for a plain share code or the pipeline file.");
   return inflate(fromBase64Url(code.payload));
 }
 
-async function deriveKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey("raw", strToU8(password.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations: PBKDF2_ITERATIONS },
-    material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
-  );
-}
-
-export async function encryptPipeline(fileText: string, password: string): Promise<string> {
-  if (password.length < 6) throw new PipelinePackError("Use a password of at least 6 characters.");
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(password, salt);
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, deflateSync(strToU8(fileText), { level: 9 }) as BufferSource));
-  const out = new Uint8Array(salt.length + iv.length + sealed.length);
-  out.set(salt, 0); out.set(iv, salt.length); out.set(sealed, salt.length + iv.length);
-  return ENCRYPTED_PREFIX + toBase64Url(out);
-}
-
-export async function unlockPipeline(text: string, password: string): Promise<string> {
-  const code = findShareCode(text);
-  if (!code) throw new PipelinePackError("No Whittle share code found.");
-  if (!code.encrypted) return inflate(fromBase64Url(code.payload));
-  const bytes = fromBase64Url(code.payload);
-  if (bytes.length < 16 + 12 + 16) throw new PipelinePackError("This share code is damaged.");
-  const key = await deriveKey(password, bytes.subarray(0, 16));
-  let opened: ArrayBuffer;
-  try {
-    opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(16, 28) as BufferSource }, key, bytes.subarray(28) as BufferSource);
-  } catch {
-    throw new PipelinePackError("Wrong password, or the share code is damaged.");
-  }
-  return inflate(new Uint8Array(opened));
-}

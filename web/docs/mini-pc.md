@@ -74,7 +74,7 @@ The same file holds the default limits for agent-started runs, which are also th
 
 ## 4. Publish pipelines for agents
 
-Agents see the pipelines in the server's library (`/var/lib/whittle/pipelines`), not the ones in your browser. In the web app, open a pipeline and click **Publish to agents**. Publish again after editing. Agents can also save pipelines there themselves (`save_pipeline`), for example from a shared "Copy as text" message.
+Agents see the pipelines in the server's library (`/var/lib/whittle/pipelines`), not the ones in your browser. In the web app, open a pipeline and choose **Publish to agents** from its **⋯** menu in the list. Publish again after editing. Agents can also save pipelines there themselves (`save_pipeline`), for example from a shared "Copy as text" message.
 
 ## 5. Connect your agent
 

@@ -26,6 +26,7 @@ test("web research is set up once in Settings and switched per Model block under
   await expect(tools.getByText(/No search provider is configured/)).toBeVisible();
 
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByText("Advanced", { exact: true }).click();
   const web = page.getByRole("group", { name: "Web research" });
   await web.getByRole("combobox", { name: "Search service" }).selectOption("searxng");
   await expect(web.getByRole("alert")).toContainText("Enter the SearXNG address");
@@ -43,12 +44,14 @@ test("web research is set up once in Settings and switched per Model block under
 
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByText("Advanced", { exact: true }).click();
   await expect(page.getByRole("group", { name: "Web research" }).getByRole("textbox", { name: "SearXNG address" })).toHaveValue("https://search.example.com");
   // Off is a real choice (it overrides a server default) and survives a reload; Server default is no choice at all.
   const service = page.getByRole("group", { name: "Web research" }).getByRole("combobox", { name: "Search service" });
   await service.selectOption("none");
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByText("Advanced", { exact: true }).click();
   await expect(page.getByRole("group", { name: "Web research" }).getByRole("combobox", { name: "Search service" })).toHaveValue("none");
   await page.getByRole("group", { name: "Web research" }).getByRole("combobox", { name: "Search service" }).selectOption("default");
   await expect.poll(() => page.evaluate(() => "webResearch" in JSON.parse(localStorage.getItem("pipeline-studio.v1") ?? "{}"))).toBe(false);

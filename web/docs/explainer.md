@@ -17,7 +17,7 @@ Everything runs on your machine (or your own mini PC). You add your own keys; th
 
 ## 1. Add a model
 
-Start the app (`cd web && npm ci && npm run dev`, then open `http://localhost:3000/builder`) and click **Add model**. Pick OpenRouter, OpenAI, DeepSeek, Anthropic, Google Gemini or any OpenAI-compatible endpoint, paste a key and choose a model from the provider's list. The key stays in your browser and is only sent with requests that need it.
+Start the app (`cd web && npm ci && npm run dev`, then open `http://localhost:3000/builder`) and open **Settings → + Add model**. Pick OpenRouter, OpenAI, DeepSeek, Anthropic, Google Gemini or any OpenAI-compatible endpoint, paste a key and choose a model from the provider's list. The key stays in your browser and is only sent with requests that need it.
 
 Add two models if you like, for example a cheaper one for drafting and a stronger one for editing.
 
@@ -86,11 +86,13 @@ For work that should happen without you, the **Schedules** section runs a pipeli
 
 The pipeline list has several ways to share a pipeline. None of them include API keys.
 
-- **Export pipeline** saves a `.whittle.json` file. **Import pipeline** reads it back.
-- **Copy as text** gives readable Markdown: the steps, instructions, wiring and models, plus a data block. Paste it into an email, an issue or a chat.
-- **Share code** gives a compact `WHITTLE1.…` code. Add a password and you get an encrypted `WHITTLE1E.…` code instead; send the password separately.
+Open the **⋯** menu on the open pipeline's row and choose **Share…**:
 
-The recipient clicks **Paste pipeline** (or imports the file). The pipeline arrives as an unsaved draft, so they can see exactly what it does before it can run. Any models it needs arrive without keys.
+- **Download file** saves a `.whittle.json` file.
+- **Copy as text** gives readable Markdown: the steps, instructions, wiring and models, plus a data block. Paste it into an email, a chat or a note.
+- **Copy share code** gives a compact `WHITTLE1.…` code: the whole pipeline in one line. It is compressed, not encrypted, so anyone with it can read the prompts.
+
+The recipient opens the **⋯** menu next to **+ New**, chooses **Import…**, and pastes the text or code (or chooses the file). The pipeline arrives as an unsaved draft, so they can see exactly what it does before saving it.
 
 To move everything at once (pipelines, chats, models, custom blocks, settings), use **Settings → Workspace backup**.
 
@@ -106,7 +108,7 @@ Agents can find and run your pipelines through Whittle's MCP server. Install the
 Then make the pipeline visible to agents:
 
 - **Local:** export it and save the `.whittle.json` file in `~/.whittle/pipelines` (or the folder in `WHITTLE_PIPELINES_DIR`).
-- **On a mini PC:** click **Publish to agents**, and connect Claude Code to `http://<mini-pc>:3000/mcp` with your access token, as described in the [mini PC guide](./mini-pc.md#5-connect-your-agent).
+- **On a mini PC:** choose **Publish to agents** from the pipeline's **⋯** menu, and connect Claude Code to `http://<mini-pc>:3000/mcp` with your access token, as described in the [mini PC guide](./mini-pc.md#5-connect-your-agent).
 
 Start Claude Code from a shell that has your provider key (for example `OPENROUTER_API_KEY`) and ask in plain language:
 

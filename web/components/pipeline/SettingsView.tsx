@@ -110,21 +110,32 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
 
   return <>
     <div className={s.pageToolbar}>
-      <div><span className={s.eyebrow}>WORKSPACE SETTINGS</span><h1>Run settings</h1></div>
+      <div><h1>Settings</h1></div>
     </div>
     <div className={s.settingsScroll}>
       <fieldset disabled={busy} className={`${s.fieldset} ${s.settingsPage}`} aria-label="Global run settings">
-    <Field label="Max retries per Check" hint={`Maximum retries after a failed check (up to ${LIMITS.checkRetries}).`}>
-      <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={busy}
-        onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
-    </Field>
-    <Field label="Response detail" hint="Controls the level of detail requested from models."><select value={state.responseMode} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
+    <fieldset className={s.settingsGroup} aria-label="Run limits">
+      <legend>Run limits</legend>
+      <Field label="Run cost limit (USD)" hint="Needs models that report cost or have prices. Empty: no limit.">
+        <LimitInput decimal value={state.runSettings.maxCostUsd} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxCostUsd, false)} onCommit={(maxCostUsd) => updateRunSettings({ maxCostUsd })} />
+      </Field>
+      <Field label="Run model-call limit" hint={`Up to ${LIMITS.pipelineModelCalls}. Empty: no limit.`}>
+        <LimitInput value={state.runSettings.maxModelCalls} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxModelCalls, true)} onCommit={(maxModelCalls) => updateRunSettings({ maxModelCalls })} />
+      </Field>
+      <Field label="Run time limit (minutes)" hint="Empty: server default (12 hours).">
+        <LimitInput value={state.runSettings.maxDurationMinutes} disabled={busy}
+          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxDurationMinutes, true)} onCommit={(maxDurationMinutes) => updateRunSettings({ maxDurationMinutes })} />
+      </Field>
+      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={busy}
+        onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
+    </fieldset>
     <label className={s.checkboxField}><input type="checkbox" checked={state.autosavePipelines} disabled={busy}
       onChange={(event) => setState((previous) => ({ ...previous, autosavePipelines: event.target.checked }))} /> Autosave pipelines</label>
-    <small className={s.settingsNote}>Pipeline edits are saved about a second after you stop. Imported pipelines stay unsaved until you edit or save them, so you can review them before they can run.</small>
     <fieldset className={s.settingsGroup} aria-label="Workspace backup">
       <legend>Workspace backup</legend>
-      <small className={s.settingsNote}>Everything in this browser (pipelines, chats, models, custom blocks, artifacts and settings) in one file, for safekeeping or moving to another browser or the mini PC. API keys are never included.</small>
+      <small className={s.settingsNote}>Everything in this browser in one file. API keys are never included.</small>
       <div className={s.backupActions}>
         <button type="button" className={s.ghostButton} disabled={busy} onClick={downloadBackup}>Download backup</button>
         <button type="button" className={s.ghostButton} disabled={busy} onClick={() => restoreRef.current?.click()}>Restore from backup</button>
@@ -146,51 +157,40 @@ export function SettingsView({ state, setState, busy, setError, onRestore }: Set
       </div>}
       {backupNote && <small className={s.settingsNote} aria-live="polite">{backupNote}</small>}
     </fieldset>
+    <details><summary>Advanced</summary>
+    <Field label="Max retries per Check" hint={`Up to ${LIMITS.checkRetries}.`}>
+      <input type="number" min={1} max={LIMITS.checkRetries} value={state.maxCheckRetries} disabled={busy}
+        onChange={(event) => setState((previous) => ({ ...previous, maxCheckRetries: Math.max(1, Math.min(LIMITS.checkRetries, Number(event.target.value) || 1)) }))} />
+    </Field>
+    <Field label="Response detail"><select value={state.responseMode} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, responseMode: event.target.value as StudioState["responseMode"] }))}><option value="minimal">Minimal</option><option value="detailed">Detailed</option></select></Field>
     <fieldset className={s.settingsGroup} aria-label="Web research">
       <legend>Web research</legend>
-      <small className={s.settingsNote}>Lets Model blocks search the web and read pages on their own when they need information. Turn it off per block under Tools. Each search and page counts toward run limits.</small>
-      <Field label="Search service" hint="SearXNG is free and can run on your own machine; Brave Search needs an API key.">
+      <Field label="Search service">
         <select value={state.webResearch?.provider ?? "default"} disabled={busy}
           onChange={(event) => event.target.value === "default" ? followServerDefault() : updateWeb({ provider: event.target.value as WebResearchSetting["provider"] })}>
           <option value="default">Server default (off unless the server has one)</option><option value="none">Off</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option>
         </select>
       </Field>
-      {web.provider === "searxng" && <Field label="SearXNG address" hint="For example http://localhost:8888 (a SearXNG on this machine needs PIPELINE_ALLOW_LOOPBACK=true) or an https:// address. The instance must allow the JSON format.">
+      {web.provider === "searxng" && <Field label="SearXNG address" hint="For example http://localhost:8888. JSON format must be enabled.">
         <input type="url" inputMode="url" placeholder="http://localhost:8888" value={web.baseUrl} disabled={busy} maxLength={2048} onChange={(event) => updateWeb({ baseUrl: event.target.value })} />
       </Field>}
-      {web.provider === "brave" && <Field label="Brave Search API key" hint="Kept in this page only, never saved; re-enter it after a reload.">
+      {web.provider === "brave" && <Field label="Brave Search API key" hint="Not saved; re-enter after a reload.">
         <input type="password" autoComplete="off" value={web.apiKey ?? ""} disabled={busy} onChange={(event) => updateWeb({ apiKey: event.target.value })} />
       </Field>}
       {web.provider !== "none" && webResearchProblem(web) && <small className={s.settingsNote} role="alert">{webResearchProblem(web)}</small>}
     </fieldset>
-    <fieldset className={s.settingsGroup} aria-label="Background runs">
-      <legend>Background runs</legend>
-      <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.background} disabled={busy}
-        onChange={(event) => updateRunSettings({ background: event.target.checked })} /> Run pipeline chats in the background</label>
-      <small className={s.settingsNote}>The server keeps running the pipeline if you close or reload this tab, and the reply appears when you come back. History (without API keys) is saved on the server in its run history folder. The limits below apply to every pipeline run, in the background or not.</small>
-      <Field label="Run cost limit (USD)" hint="Stops a run once its cost reaches this. Needs provider-reported cost or per-token prices on each model; otherwise the run stops at its first model call. Leave empty for no limit.">
-        <LimitInput decimal value={state.runSettings.maxCostUsd} disabled={busy}
-          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxCostUsd, false)} onCommit={(maxCostUsd) => updateRunSettings({ maxCostUsd })} />
-      </Field>
-      <Field label="Run model-call limit" hint={`Stops a run before it makes more model calls than this (up to ${LIMITS.pipelineModelCalls}).`}>
-        <LimitInput value={state.runSettings.maxModelCalls} disabled={busy}
-          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxModelCalls, true)} onCommit={(maxModelCalls) => updateRunSettings({ maxModelCalls })} />
-      </Field>
-      <Field label="Run time limit (minutes)" hint="Stops a run after this much wall-clock time. Leave empty for the server's default (12 hours unless WHITTLE_RUN_MAX_TIME says otherwise).">
-        <LimitInput value={state.runSettings.maxDurationMinutes} disabled={busy}
-          parse={(text) => positiveNumber(text, RUN_SETTING_LIMITS.maxDurationMinutes, true)} onCommit={(maxDurationMinutes) => updateRunSettings({ maxDurationMinutes })} />
-      </Field>
-      <Field label="Completion webhook URL" hint="Optional HTTPS URL that receives a JSON summary (status, cost, the first 2000 characters of the output) when a background run finishes, e.g. an ntfy.sh topic or a chat webhook. Saved in this browser, never in backups.">
+    <fieldset className={s.settingsGroup} aria-label="Notifications">
+      <legend>Notifications</legend>
+      <Field label="Completion webhook URL" hint="Gets a JSON summary when a background run finishes (for example an ntfy.sh topic).">
         <input type="url" inputMode="url" placeholder="https://..." maxLength={2048} value={state.runSettings.webhookUrl ?? ""} disabled={busy}
           onChange={(event) => updateRunSettings({ webhookUrl: event.target.value.trim() || undefined })} />
       </Field>
       <label className={s.checkboxField}><input type="checkbox" checked={state.runSettings.notifyBrowser} disabled={busy}
         onChange={(event) => { void setBrowserNotifications(event.target.checked); }} /> Browser notification when a background run finishes</label>
     </fieldset>
-    <details><summary>Advanced</summary>
-    <Field label="Output token reservation" hint="Auto reserves up to 4096 tokens per pipeline call (at most half the model window), or 512 for Minimal / 4096 for Detailed direct chat, clamped to estimated remaining context. Longer pipeline outputs can increase costs. Manual uses the specified maximum."><select value={state.outputTokensMode} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
-    <Field label="Provider timeout" hint="Maximum wait for a single provider response, including thinking time. Free model pools can exceed two minutes on large generations; raise this if blocks fail after exactly 120s."><select value={state.providerTimeoutMs} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
-    {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" hint="Manual output cap for each request, shared by Pipeline and Chat."><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
+    <Field label="Output token reservation" ><select value={state.outputTokensMode} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, outputTokensMode: event.target.value as StudioState["outputTokensMode"] }))}><option value="auto">Auto (as needed)</option><option value="manual">Manual</option></select></Field>
+    <Field label="Provider timeout" hint="Raise this if blocks fail after exactly 2 minutes."><select value={state.providerTimeoutMs} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, providerTimeoutMs: Number(event.target.value) }))}><option value={LIMITS.providerTimeoutMs}>2 minutes (default)</option><option value={300000}>5 minutes</option><option value={LIMITS.providerTimeoutMaxMs}>10 minutes</option></select></Field>
+    {state.outputTokensMode === "manual" && <Field label="Maximum output tokens" ><input type="number" min={1} max={LIMITS.outputTokens} value={state.maxOutputTokens} disabled={busy} onChange={(event) => setState((previous) => ({ ...previous, maxOutputTokens: Math.max(1, Math.min(LIMITS.outputTokens, Number(event.target.value) || 1)) }))} /></Field>}
     </details>
       </fieldset>
     </div>

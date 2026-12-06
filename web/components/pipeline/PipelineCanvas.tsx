@@ -62,6 +62,8 @@ function wireHandle(from: { x: number; y: number }, to: { x: number; y: number }
   };
 }
 
+const CANVAS_TIPS = "Drag headers to move. Outputs connect to multiple inputs. Select a wire, then drag its dot to route it. Ctrl+wheel zooms. Delete removes a selection.";
+
 export function PipelineCanvas(props: {
   graph: PipelineGraph;
   models: StudioModel[];
@@ -493,7 +495,7 @@ export function PipelineCanvas(props: {
     : message || (pendingNode ? (pending?.direction === "in"
       ? "Now click an output port to connect it, or to remove an existing wire between the two. Escape cancels."
       : "Choose an input port to connect. Escape cancels.")
-      : "Drag headers to move. Outputs connect to multiple inputs. Select a wire, then drag its dot to route it. Ctrl+wheel zooms. Delete removes a selection.");
+      : "");
 
   const selectedWire = selectedEdge ? (() => {
     const ends = curveEndpoints(selectedEdge);
@@ -516,6 +518,7 @@ export function PipelineCanvas(props: {
               <button type="button" className={styles.zoomValue} onClick={() => changeZoom(1)} aria-label={`Zoom ${Math.round(zoom * 100)} percent. Reset to 100 percent`}>{Math.round(zoom * 100)}%</button>
               <button type="button" className={styles.zoomButton} disabled={zoom >= MAX_ZOOM} onClick={() => changeZoom(zoom + 0.1)} aria-label="Zoom in">+</button>
             </div>
+            <button type="button" className={styles.zoomButton} aria-label="Canvas help" title={CANVAS_TIPS} onClick={() => setMessage((current) => current === CANVAS_TIPS ? "" : CANVAS_TIPS)}>?</button>
             <button type="button" className={styles.deleteButton} disabled={disabled || (!selectedNode && !selectedEdge)} onClick={deleteSelection} title={selectedEdge ? "Delete connection" : "Delete selected block"}>Delete</button>
             <div className={styles.addWrap} onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setAddOpen(false);
@@ -752,14 +755,6 @@ export function PipelineCanvas(props: {
           </div>
         </div>
 
-        <span className={styles.worldLabel} aria-hidden="true">PIPELINE WORKSPACE / {Math.round(zoom * 100)}%</span>
-
-        {models.length === 0 && (
-          <aside className={styles.modelHint} aria-label="Add your first model">
-            <span className={styles.hintMark} aria-hidden="true">AI</span>
-            <div><h3>Bring your own model</h3><p>Add a model for AI blocks. Custom text, math, HTTP, and cost blocks can run without one.</p><button type="button" disabled={disabled} onClick={() => { if (!disabled) onAddModel(); }}>+ Add model</button></div>
-          </aside>
-        )}
         {dropActive && !disabled && <div className={styles.dropIndicator} aria-hidden="true"><span>Drop to add a block</span></div>}
       </div>
     </section>

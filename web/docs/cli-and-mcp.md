@@ -202,7 +202,7 @@ The repository is also a Claude Code plugin marketplace. The plugin bundles the 
 
 Without `WHITTLE_PIPELINES_DIR` or `--dir`, the MCP server uses `~/.whittle/pipelines` and creates it. Besides listing, validating, running and stopping, it has `save_pipeline` (store a pipeline from JSON or shared "Copy as text" Markdown, never overwriting unless asked) and `get_pipeline` (return a pipeline as shareable Markdown or JSON). Rebuild the bundle for both integrations with `npm run plugin:build` after changing `cli/` or `lib/pipeline/`.
 
-Pipeline files can also be shared Markdown ("Copy as text") or a plain `WHITTLE1.` share code; both work wherever a `.whittle.json` file does. Encrypted `WHITTLE1E.` codes must be unlocked in the app.
+Pipeline files can also be shared Markdown ("Copy as text") or a plain `WHITTLE1.` share code; both work wherever a `.whittle.json` file does. Old password-protected `WHITTLE1E.` codes are no longer supported.
 
 Limits for agent-started runs (`WHITTLE_MCP_MAX_CALLS`, `WHITTLE_MCP_MAX_TIME`, `WHITTLE_MCP_MAX_COST`) are both the defaults and ceilings: an agent may ask for lower limits, never higher ones. On a server, agents also leave one run slot free for the web app.
 

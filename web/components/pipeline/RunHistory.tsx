@@ -106,7 +106,7 @@ export function RunHistory({ onOpenConversation, hasConversation, canResume, onR
 
   return <section className={s.history} aria-label="Run history">
     <div className={s.toolbar}>
-      <p className={s.lead}>Background runs keep going when this tab is closed. Results, errors and costs stay here (saved on the server, without API keys) until you delete them; the newest 100 are kept.</p>
+      <p className={s.lead}>Saved on the server; the newest 100 are kept.</p>
       <div className={s.controls}>
         <label className={s.filter}>Show
           <select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} aria-label="Filter runs by status">
@@ -120,7 +120,7 @@ export function RunHistory({ onOpenConversation, hasConversation, canResume, onR
     <Schedules onRunStarted={() => void refresh()} />
     {error && <p className={s.error} role="alert">{error}</p>}
     {runs === null && !error && <p className={s.empty}>Loading run history…</p>}
-    {runs !== null && runs.length === 0 && <p className={s.empty}>No background runs yet. Pipeline chats run in the background by default; their history will appear here.</p>}
+    {runs !== null && runs.length === 0 && <p className={s.empty}>No runs yet.</p>}
     {runningCount > 0 && <p className={s.live} aria-live="polite">{runningCount} run{runningCount === 1 ? "" : "s"} in progress</p>}
     <ul className={s.list}>
       {visible.map((run) => {

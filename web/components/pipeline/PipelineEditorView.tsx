@@ -58,8 +58,8 @@ export function PipelineEditorView({ state, openTabs, activePipeline, monitorPip
     <div className={s.pageToolbar}>
       {monitorPipeline
         ? <div><span className={s.eyebrow}>LIVE CHAT PIPELINE MONITOR</span><h1>{monitorPipeline.name}</h1></div>
-        : <div><span className={s.eyebrow}>{isPipelineSaved(activePipeline) ? "SAVED" : "UNSAVED"} WORKFLOW &middot; {state.pipelines.length} TOTAL</span><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={busy} onChange={(e) => onRename(e.target.value)} />
-          <button type="button" className={s.pipelineDescription} onClick={onEditDetails} title="Edit the description and example input">{activePipeline?.description || "Add a description so agents know when to use this pipeline"}</button></div>}
+        : <div><input aria-label="Pipeline name" className={s.pipelineName} value={state.pipelineName} maxLength={100} disabled={busy} onChange={(e) => onRename(e.target.value)} />
+          <button type="button" className={s.pipelineDescription} onClick={onEditDetails} title="Edit the description and example input">{activePipeline?.description || "Add a description"}</button></div>}
       <div className={s.toolbarActions}>
         <button className={s.ghostButton} disabled={busy || generatingPipeline || !canUndo} onClick={onUndo} title="Undo the last pipeline change (Ctrl+Z)">Undo</button>
         <button className={s.ghostButton} disabled={busy || generatingPipeline || !canRedo} onClick={onRedo} title="Redo the change you undid (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>

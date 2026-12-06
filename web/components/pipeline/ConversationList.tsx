@@ -29,7 +29,7 @@ export function ConversationList({ state, setState, conversation, busy, ready, s
           setState((p) => ({ ...p, conversations: p.conversations.filter((item) => item.id !== c.id), activeConversationId: p.activeConversationId === c.id ? p.conversations.find((item) => item.id !== c.id)?.id ?? null : p.activeConversationId }));
         }}>&times;</button>
       </div>)}
-      {state.conversations.length === 0 && <p className={s.emptyNote}>Your conversations will appear here. Saved in this browser only.</p>}
+      {state.conversations.length === 0 && <p className={s.emptyNote}>No conversations yet.</p>}
     </div>
   </>;
 }

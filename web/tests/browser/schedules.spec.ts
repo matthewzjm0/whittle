@@ -49,5 +49,5 @@ test("a schedule is created from the server library and run now reports why it c
   await expect(item).toContainText("(paused)");
   page.once("dialog", (dialog) => void dialog.accept());
   await item.getByRole("button", { name: "Delete" }).click();
-  await expect(schedules.getByText("No schedules yet.")).toBeVisible();
+  await expect(item).toHaveCount(0);
 });

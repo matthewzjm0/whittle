@@ -57,24 +57,26 @@ export function ChatView({ state, conversation, busy, ready, status, setStatus, 
   contextTokens, contextWindow, excluded, estimate, endRef, draftRef, attachmentRef }: ChatViewProps) {
   return <>
     <div className={s.pageToolbar}>
-      <div><span className={s.eyebrow}>PROMPTING WORKSPACE</span><h1>{conversation?.title || "Your next conversation"}</h1></div>
+      <div><h1>{conversation?.title || "New conversation"}</h1></div>
       <div className={s.chatExecution}>
-        <label><span>Run with</span><select aria-label="Chat execution" disabled={!!busy || !conversation} value={conversation?.pipelineId ?? ""} onChange={(e) => onChange({ pipelineId: e.target.value || null })} className={s.modelSelect}>
-          <option value="">Direct model</option>{pipelineUnsaved && <option value={pipeline!.id} disabled>{pipeline!.name || "Untitled pipeline"} (unsaved)</option>}{savedPipelines.length > 0 && <optgroup label="Saved pipelines">{savedPipelines.map((pipeline) => <option key={pipeline.id} value={pipeline.id}>{pipeline.name || "Untitled pipeline"}</option>)}</optgroup>}
-        </select></label>
-        {!usesPipeline && <label><span>Model</span><select aria-label="Chat model" disabled={!!busy || !conversation} value={conversation?.modelId ?? ""} onChange={(e) => onChange({ modelId: e.target.value })} className={s.modelSelect}>
-          <option value="">Choose a model</option>{state.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-        </select></label>}
-        <button className={s.ghostButton} onClick={() => setArtifactPanelOpen((open) => !open)}>Artifacts ({state.artifacts.length})</button>
+        <select aria-label="Chat execution" disabled={!!busy || !conversation} className={s.modelSelect}
+          value={conversation?.pipelineId ? `p:${conversation.pipelineId}` : conversation?.modelId ? `m:${conversation.modelId}` : ""}
+          onChange={(e) => { const [kind, id] = [e.target.value.slice(0, 1), e.target.value.slice(2)]; if (kind === "p") onChange({ pipelineId: id }); else if (kind === "m") onChange({ modelId: id, pipelineId: null }); }}>
+          <option value="" disabled>Choose a model or pipeline</option>
+          {state.models.length > 0 && <optgroup label="Models">{state.models.map((m) => <option key={m.id} value={`m:${m.id}`}>{m.name}</option>)}</optgroup>}
+          {(savedPipelines.length > 0 || pipelineUnsaved) && <optgroup label="Pipelines">
+            {pipelineUnsaved && <option value={`p:${pipeline!.id}`} disabled>{pipeline!.name || "Untitled pipeline"} (unsaved)</option>}
+            {savedPipelines.map((pipeline) => <option key={pipeline.id} value={`p:${pipeline.id}`}>{pipeline.name || "Untitled pipeline"}</option>)}
+          </optgroup>}
+        </select>
+        {(state.artifacts.length > 0 || artifactPanelOpen) && <button className={s.ghostButton} onClick={() => setArtifactPanelOpen((open) => !open)}>Artifacts ({state.artifacts.length})</button>}
       </div>
     </div>
     <div className={s.chatDock}>
     <div className={s.chatColumn}>
     <div className={s.chatScroll}>
       {!conversation || conversation.messages.length === 0 ? <div className={s.chatWelcome}>
-        <span className={s.welcomeMark}>_</span><span className={s.eyebrow}>A LITTLE ROOM TO THINK</span><h2>Start with a question.<br /><span>Keep the context.</span></h2>
-        <p>Choose a saved pipeline or a single model. Each conversation keeps its own history, instructions, and execution choice.</p>
-        {!conversation ? <button className={s.primaryButton} onClick={onCreateConversation} disabled={!!busy || !ready}>+ New conversation</button> : state.models.length === 0 ? <button className={s.primaryButton} onClick={onAddModel}>+ Add your first model</button> : <p className={s.welcomeHint}>Choose how to run this conversation above, then type below.</p>}
+        {state.models.length === 0 ? <button className={s.primaryButton} onClick={onAddModel}>Add your first model &rarr;</button> : !conversation ? <button className={s.primaryButton} onClick={onCreateConversation} disabled={!!busy || !ready}>+ New conversation</button> : null}
       </div> : <ChatMessageList
         messages={conversation.messages}
         onCopy={(content) => { void navigator.clipboard.writeText(content).then(() => setStatus("Message copied.")).catch(() => setStatus("Clipboard unavailable in this browser.")); }}
@@ -88,7 +90,7 @@ export function ChatView({ state, conversation, busy, ready, status, setStatus, 
       {conversation?.messages.at(-1)?.role === "user" && !busy && <button className={s.retryButton} disabled={pipelineUnsaved} onClick={() => onSend(true)}>Retry last message</button>}
       <form className={s.composer} onSubmit={(e) => { e.preventDefault(); onSend(false); }}>
         {attachments.length > 0 && <div className={s.attachmentRow} role="list">{attachments.map((file, index) => <span key={`${file.name}:${index}`} className={s.attachmentChip} role="listitem" aria-label={file.name}><span className={s.attachmentName} title={`${file.text.length.toLocaleString()} characters of extracted text`}>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} disabled={!!busy || extractingFile} onClick={() => onRemoveAttachment(index)}>&times;</button></span>)}</div>}
-        <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? usesPipeline ? "Message your pipeline..." : "Message your model..." : state.models.length ? "Type to start a new conversation..." : "Add a model, then type to start chatting"} value={draft} disabled={!ready || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => onDraftChange(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(false); } }} />
+        <textarea ref={draftRef} aria-label="Message" placeholder={conversation ? usesPipeline ? "Message your pipeline..." : "Message your model..." : state.models.length ? "Type to start a new conversation..." : "Add a model in Settings to start"} value={draft} disabled={!ready || !!busy || extractingFile} maxLength={LIMITS.inputChars} onChange={(e) => onDraftChange(e.target.value)} rows={3} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(false); } }} />
         <input ref={attachmentRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" aria-label="Choose file for chat" hidden onChange={(event) => onAttachFile(event.target.files?.[0])} />
         <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} onClick={() => attachmentRef.current?.click()}>{extractingFile ? "Reading file..." : "Attach file"}</button>
         <button type="button" className={s.ghostButton} disabled={!conversation || !!busy || extractingFile} aria-expanded={showMath} onClick={() => setShowMath((open) => !open)}>Math</button>
@@ -103,7 +105,7 @@ export function ChatView({ state, conversation, busy, ready, status, setStatus, 
         </div>}
         <div className={s.composerBottom}><span>{usesPipeline ? pipeline?.name || "Pipeline unavailable" : model?.name || "No model selected"}</span>{busy === "chat" ? <button type="button" className={s.stopButton} onClick={onStop}>Stop</button> : <button className={s.sendButton} disabled={!!busy || extractingFile || (!draft.trim() && !attachments.length) || !conversation || (usesPipeline ? !pipeline || pipelineUnsaved : !model)}>Send &uarr;</button>}</div>
       </form>
-      <div className={s.composerNote}><button onClick={onOpenContext}>Context: ~{contextTokens.toLocaleString()} tokens{contextWindow ? ` / ${contextWindow.toLocaleString()}` : ""}</button><span>Enter to send &middot; Shift+Enter for a new line</span></div>
+      <div className={s.composerNote}><button onClick={onOpenContext}>Context: ~{contextTokens.toLocaleString()} tokens{contextWindow ? ` / ${contextWindow.toLocaleString()}` : ""}</button></div>
       {!!excluded && <p role="status">{excluded} older {excluded === 1 ? "message is" : "messages are"} excluded from the next request to fit the selected history and context limits. They remain in the chat log.</p>}
       {estimate && <p className={s.composerEstimate} aria-label="Estimated run cost">Rough run estimate: {formatEstimate(estimate)} &middot; {estimate.calls} {estimate.calls === 1 ? "model call" : "model calls"} &middot; {estimate.inputTokens.toLocaleString()} in / {estimate.outputTokens.toLocaleString()} out</p>}
     </div>

@@ -58,7 +58,7 @@ test("edits survive switching, save and reload", async ({ page }) => {
   const name = page.getByRole("textbox", { name: "Pipeline name" });
   await name.fill("First workflow");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("button", { name: "+ New pipeline" }).click();
+  await page.getByRole("button", { name: "New pipeline" }).click();
   await name.fill("Second draft");
   await page.getByRole("button", { name: /^First workflow/ }).click();
   await expect(name).toHaveValue("First workflow");
@@ -67,9 +67,8 @@ test("edits survive switching, save and reload", async ({ page }) => {
   await expect.poll(() => page.evaluate((storageKey) => JSON.parse(localStorage.getItem(storageKey) ?? '{"pipelines":[]}').pipelines.length, key)).toBe(2);
   await page.reload();
   await expect(name).toHaveValue("Second draft");
-  await expect(page.getByText(/UNSAVED WORKFLOW/)).toBeVisible();
-  await page.getByRole("button", { name: /^First workflow/ }).click();
-  await expect(page.getByText(/SAVED WORKFLOW/)).toBeVisible();
+  await expect(page.getByText("Second draft (unsaved)")).toBeVisible();
+  await expect(page.getByText("First workflow (unsaved)")).toHaveCount(0);
 });
 
 test("malformed browser storage is not overwritten", async ({ page }) => {
@@ -97,14 +96,16 @@ test("run limits live in settings and persist across tabs and reloads", async ({
   await expect(page.getByLabel("Run model-call limit")).toHaveValue("3");
   await page.goto("/builder?tab=settings");
   await expect(page.getByLabel("Run cost limit (USD)")).toHaveValue("5");
-  await expect(page.getByText(/the server enforces|Stops a run once its cost reaches this/).first()).toBeVisible();
+  await expect(page.getByText(/Needs models that report cost/).first()).toBeVisible();
 });
 
 test("model and custom block dialogs open and close", async ({ page }) => {
-  await page.goto("/builder?tab=pipeline");
-  await page.getByRole("complementary", { name: "Block library" }).getByRole("button", { name: "+ Add model", exact: true }).click();
+  await page.goto("/builder?tab=settings");
+  await page.getByRole("button", { name: "+ Add model", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Close model connection" }).click();
+  await page.getByRole("button", { name: "Pipelines", exact: true }).click();
+  await page.getByText("Custom blocks", { exact: false }).first().click();
   await page.getByRole("button", { name: "+ Create custom block" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -113,6 +114,7 @@ test("model and custom block dialogs open and close", async ({ page }) => {
 
 test("custom HTTP blocks keep fixed request headers across a reload", async ({ page }) => {
   await page.goto("/builder?tab=pipeline");
+  await page.getByText("Custom blocks", { exact: false }).first().click();
   await page.getByRole("button", { name: "+ Create custom block" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Block name").fill("Notion write");

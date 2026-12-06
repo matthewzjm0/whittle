@@ -87,6 +87,7 @@ test("run limits from Settings are sent as a server-enforced budget", async ({ p
   await page.getByLabel("Run cost limit (USD)").fill("2.5");
   await page.getByLabel("Run model-call limit").fill("40");
   await page.getByLabel("Run time limit (minutes)").fill("90");
+  await page.getByText("Advanced", { exact: true }).click();
   await page.getByLabel("Completion webhook URL").fill("https://hooks.example.com/whittle");
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("textbox", { name: "Message" }).fill("Budgeted");

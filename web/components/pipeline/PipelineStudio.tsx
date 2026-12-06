@@ -51,7 +51,7 @@ export function PipelineStudio() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [modelEditor, setModelEditor] = useState<string | null>(null);
   const [customBlockEditor, setCustomBlockEditor] = useState<string | null>(null);
-  const [status, setStatus] = useState("Ready. Add a model or build a pipeline from custom actions.");
+  const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"chat" | null>(null);
   const [generatingPipeline, setGeneratingPipeline] = useState(false);
@@ -648,17 +648,14 @@ export function PipelineStudio() {
           <button className={tab === "settings" ? s.activeTab : ""} disabled={generatingPipeline} onClick={() => { setTab("settings"); setError(""); }}>Settings</button>
         </nav>
         <div className={s.headerActions}>
-          <span className={s.localBadge}>LOCAL WORKSPACE</span>
           {(tab === "chat" || tab === "pipeline") && <button className={s.iconButton} onClick={() => setInspectorOpen(!inspectorOpen)} aria-expanded={inspectorOpen}>{tab === "chat" ? "Context" : "Inspector"}</button>}
-          <button className={s.primaryButton} disabled={!!busy || generatingPipeline || !ready || state.models.length >= LIMITS.models} onClick={() => setModelEditor("new")}>+ Add model</button>
         </div>
       </header>
 
       <div className={s.body}>
         {sidebarOpen && <button className={s.scrim} aria-label="Close library" onClick={() => setSidebarOpen(false)} />}
-        <aside className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
-          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Global settings"}</span><span className={s.kicker}>{tab === "pipeline" ? "01" : tab === "chat" ? String(state.conversations.length).padStart(2, "0") : "02"}</span></div>
-          {(tab === "settings" || tab === "runs") && <p className={s.sidebarHint}>{tab === "runs" ? "Run history is kept by the server, so it is shared by every browser that opens this Whittle server." : "Settings apply to runs in this workspace."}</p>}
+        <aside hidden={tab === "runs"} className={`${s.sidebar} ${sidebarOpen ? s.sidebarOpen : ""}`} aria-label={tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : "Workspace settings"}>
+          <div className={s.sidebarTitle}><span>{tab === "pipeline" ? "Block library" : tab === "chat" ? "Conversations" : tab === "runs" ? "Runs" : "Settings"}</span>{tab === "chat" && <span className={s.kicker}>{String(state.conversations.length).padStart(2, "0")}</span>}</div>
           {tab === "pipeline" ? <>
             {SHOW_PIPELINE_TEMPLATES && <>
             <AutoPipelineGenerator models={state.models} disabled={!!busy || generatingPipeline || !ready || state.pipelines.length >= 100} onAddModel={() => setModelEditor("new")} onGeneratingChange={setGeneratingPipeline} onCreate={addGeneratedPipeline} />
@@ -678,8 +675,9 @@ export function PipelineStudio() {
             <ConversationList state={state} setState={setState} conversation={conversation} busy={!!busy} ready={ready} search={search} setSearch={setSearch} onCreate={createConversation}
               onOpen={(id) => { setState((p) => ({ ...p, activeConversationId: id })); setDraft(""); setError(""); setSidebarOpen(false); }} />
           </>}
-          <ModelLibrary models={state.models} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} pipelineTab={tab === "pipeline"} onEdit={setModelEditor} onAdd={() => setModelEditor("new")}
-            onUse={(model) => tab === "pipeline" ? addNode("model", model.id) : conversation ? updateConversation({ modelId: model.id, pipelineId: null }) : setModelEditor(model.id)} />
+          {(tab === "pipeline" || tab === "settings") && <ModelLibrary models={state.models} busy={!!busy} generatingPipeline={generatingPipeline} ready={ready} pipelineTab={tab === "pipeline"} onEdit={setModelEditor} onAdd={() => setModelEditor("new")}
+            canAdd={tab === "settings"} onOpenSettings={() => { setTab("settings"); setError(""); }}
+            onUse={(model) => tab === "pipeline" ? addNode("model", model.id) : setModelEditor(model.id)} />}
           <div className={s.storageActions}><span>{storageLocked ? "Not saving: saved workspace unreadable" : changedElsewhere ? "Not saving: changed in another tab" : "Autosaved locally"}</span></div>
         </aside>
 
@@ -729,7 +727,7 @@ export function PipelineStudio() {
           </div>
         </aside>}
       </div>
-      <footer className={s.statusbar} role="status"><span className={`${s.statusDot} ${busy ? s.workingDot : ""}`} /><span>{status}</span><span className={s.statusPrivacy}>Chats and model keys saved in this browser</span></footer>
+      <footer className={s.statusbar} role="status"><span className={`${s.statusDot} ${busy ? s.workingDot : ""}`} /><span>{status}</span></footer>
       {modelEditor !== null && <ModelDialog key={modelEditor} existing={state.models.find((m) => m.id === modelEditor)} configuredModels={state.models} onSave={saveModel} onClose={() => setModelEditor(null)} onDelete={deleteModel} />}
       {customBlockEditor !== null && <CustomBlockDialog key={customBlockEditor} existing={state.customBlocks.find((block) => block.id === customBlockEditor)} models={state.models} onSave={saveCustomBlock} onClose={() => setCustomBlockEditor(null)} onDelete={deleteCustomBlock} />}
     </div>

@@ -21,11 +21,10 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] Search by a word that is only in a block's instructions: that pipeline is found.
 
 ## 3. Sharing
-- [ ] **Export pipeline** → open the `.whittle.json` → no API key inside.
+- [ ] Pipeline **⋯ → Share… → Download file** → open the `.whittle.json` → no API key inside.
 - [ ] **Import** that file in a private window: models arrive without keys and the pipeline is "(unsaved)".
-- [ ] **Copy as text** → paste into a note: readable steps; paste it back with **Paste pipeline** (with extra chat text around it): imports.
-- [ ] **Share code** without a password → paste it: imports.
-- [ ] **Share code** with a password → paste with the wrong password: "Wrong password"; with the right one: imports.
+- [ ] **Copy as text** → paste into a note: readable steps; paste it back with **⋯ → Import…** (with extra chat text around it): imports.
+- [ ] **Copy share code** → paste it into **Import…**: imports.
 - [ ] Put a fake key (`sk-test1234567890abcdef`) in a prompt → Export and Copy as text are refused.
 
 ## 4. Web blocks
@@ -66,7 +65,7 @@ Setup: `cd web && npm install && npm run build && npm start`, open `http://local
 - [ ] `deploy/proxmox/install.sh` in a fresh Debian 12 LXC finishes; `systemctl status whittle` is active (if it fails to start, check `journalctl -u whittle`).
 - [ ] From the laptop, `http://<mini-pc>:3000` shows the sign-in page; the token from `/etc/whittle/whittle.env` signs in; a wrong token is refused.
 - [ ] Background runs keep going with the laptop closed; reboot the container: history is still there and interrupted runs are resumable.
-- [ ] **Publish to agents** on a pipeline, then from Claude Code (`claude mcp add --transport http ...`) ask to list and run it: the run appears in the Runs tab.
+- [ ] **Publish to agents** (pipeline **⋯** menu) on a pipeline, then from Claude Code (`claude mcp add --transport http ...`) ask to list and run it: the run appears in the Runs tab.
 - [ ] Same from OpenCode with the remote config in `web/docs/mini-pc.md` (the `mcp` → `whittle` shape, no `servers` level).
 - [ ] A long `run_pipeline` with `wait: true` from OpenCode returns a `run_id` within about 45 seconds instead of timing out, and `get_run` then shows the result.
 - [ ] `curl http://<mini-pc>:3000/mcp` without the token returns 401.

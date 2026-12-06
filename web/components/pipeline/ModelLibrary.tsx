@@ -14,10 +14,13 @@ type ModelLibraryProps = {
   onUse: (model: StudioModel) => void;
   onEdit: (id: string) => void;
   onAdd: () => void;
+  /** Only Settings adds models; elsewhere an empty list points there. */
+  canAdd: boolean;
+  onOpenSettings: () => void;
 };
 
 /** Sidebar section listing the workspace's models. */
-export function ModelLibrary({ models, busy, generatingPipeline, ready, pipelineTab, onUse, onEdit, onAdd }: ModelLibraryProps) {
+export function ModelLibrary({ models, busy, generatingPipeline, ready, pipelineTab, onUse, onEdit, onAdd, canAdd, onOpenSettings }: ModelLibraryProps) {
   return <div className={s.modelLibrary}>
       <div className={s.sectionTitle}>Your models <span>{models.length}</span></div>
       {models.map((model) => <div key={model.id} className={s.modelRow}>
@@ -26,7 +29,7 @@ export function ModelLibrary({ models, busy, generatingPipeline, ready, pipeline
           <span className={`${s.blockMark} ${s.model}`}>AI</span><span><strong>{model.name}</strong><small>{model.model}</small></span>
         </button><button className={s.modelSettings} disabled={busy || generatingPipeline} aria-label={`Edit ${model.name}`} onClick={() => onEdit(model.id)}>...</button>
       </div>)}
-      {models.length === 0 && <p className={s.emptyNote}>No built-in models. Connect the models you want to use.</p>}
-      <button className={s.addModel} disabled={busy || generatingPipeline || !ready || models.length >= LIMITS.models} onClick={onAdd}>+ Add model</button>
+      {models.length === 0 && !canAdd && <button type="button" className={s.linkButton} onClick={onOpenSettings}>Add a model in Settings &rarr;</button>}
+      {canAdd && <button className={s.addModel} disabled={busy || generatingPipeline || !ready || models.length >= LIMITS.models} onClick={onAdd}>+ Add model</button>}
     </div>;
 }

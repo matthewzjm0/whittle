@@ -29,7 +29,7 @@ New to Whittle? Start with the [explainer](./web/docs/explainer.md).
 **Share**
 - Export and import single pipelines as `.whittle.json` files.
 - Copy as text: readable Markdown with an importable data block.
-- Share codes (`WHITTLE1.`), optionally password-encrypted (AES-256-GCM).
+- Share codes (`WHITTLE1.`): the whole pipeline in one line of text.
 - Workspace backup and restore in one file.
 - None of these ever include API keys; imported pipelines arrive as drafts to review.
 
@@ -53,7 +53,7 @@ npm ci
 npm run dev        # http://localhost:3000/builder
 ```
 
-Click **Add model**, pick a provider, paste your key and choose a model. For a production build run `npm run build`, then `npm start`. On Windows, `Whittle.bat` in the repository root builds once if needed and starts the app on port 3000.
+Open **Settings** and click **+ Add model**, pick a provider, paste your key and choose a model. For a production build run `npm run build`, then `npm start`. On Windows, `Whittle.bat` in the repository root builds once if needed and starts the app on port 3000.
 
 Developer details, scripts and environment variables: [`web/README.md`](./web/README.md).
 

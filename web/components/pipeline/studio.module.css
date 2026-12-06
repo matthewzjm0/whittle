@@ -394,3 +394,20 @@
 .restorePreview small { color: var(--text-dim); line-height: 1.6; }
 
 .agentLibraryNote { margin: 6px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.4; }
+.linkButton { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent-text); font-size: 12px; cursor: pointer; text-align: left; }
+.linkButton:hover { text-decoration: underline; }
+
+/* Pipelines section: one header row with + New and a menu; a menu on the open pipeline's row. */
+.libraryHeader { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.libraryTitle { flex: 1; font-size: 11px; font-weight: 600; color: #d6d6db; }
+.libraryTitle span { color: var(--text-faint); font-size: 10px; font-weight: 400; margin-left: 4px; }
+.libraryNew { height: 26px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 11px; }
+.libraryNew:hover:not(:disabled), .menuButton:hover, .rowMenuButton:hover:not(:disabled) { border-color: #5c5c64; color: var(--text); }
+.menuWrap { position: relative; display: flex; }
+.menuButton { width: 28px; height: 26px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--text-dim); font-size: 14px; line-height: 1; }
+.rowMenuButton { flex: none; width: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text-dim); font-size: 14px; }
+.rowMenuButton:hover:not(:disabled) { background: var(--surface); }
+.menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; display: flex; flex-direction: column; min-width: 160px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-2, #1c1c1f); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.menu button { padding: 7px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); font-size: 12px; text-align: left; }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--surface); }
+.menu button:disabled { color: var(--text-faint); }
