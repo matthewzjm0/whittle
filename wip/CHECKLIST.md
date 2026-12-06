@@ -45,7 +45,8 @@ Quick click-through in the web app (about 10 minutes):
 
 Results so far (Dec 6, mini PC): chat, autosave, tabs, stars, search, undo/redo, Copy as text/Paste pass; backup downloads.
 Fix later:
-- [ ] Background run failed (details to collect: did the reply return, what did the Runs tab show).
+- [ ] Background run failed: after closing and reopening the tab, the chat only offered "Retry last message" (no reply delivered). Check the Runs tab entry and server log (`journalctl -u whittle`).
+- [ ] Failed messages should be removed from the chat automatically instead of staying with a Retry button.
 - [ ] Remove password-encrypted share codes (owner: not needed); keep plain WHITTLE1. codes.
 
 Can ship as untested: OpenCode, schedules, webhooks, SearXNG/Brave web research, native Anthropic/Gemini, headless CLI.
